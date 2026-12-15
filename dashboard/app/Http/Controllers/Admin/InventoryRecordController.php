@@ -113,7 +113,7 @@ class InventoryRecordController extends BaseCrudController
     protected function formData(?Model $record = null): array
     {
         $products = $this->productRecords();
-        $warehouses = Inventory::select('id', 'name', 'code')->orderBy('name')->get();
+        $warehouses = Inventory::select('id', 'name', 'slug')->orderBy('name')->get();
 
         $items = [];
         if ($record) {

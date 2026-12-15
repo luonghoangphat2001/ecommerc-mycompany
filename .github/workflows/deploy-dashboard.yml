@@ -116,15 +116,15 @@ jobs:
             git checkout -B dashboarh FETCH_HEAD
             git config --local --unset http.https://github.com/.extraheader || true
 
-            # Sync dashboard source without overwriting runtime storage, .env, or vendor
+            # Sync dashboard source without overwriting runtime storage, .env, or root vendor
             tar -C "$SOURCE_DIR/dashboard" \
-              --exclude='.env' \
-              --exclude='vendor' \
-              --exclude='node_modules' \
-              --exclude='storage/app/public' \
-              --exclude='storage/framework' \
-              --exclude='storage/logs' \
-              --exclude='public/build' \
+              --exclude='./.env' \
+              --exclude='./vendor' \
+              --exclude='./node_modules' \
+              --exclude='./storage/app/public' \
+              --exclude='./storage/framework' \
+              --exclude='./storage/logs' \
+              --exclude='./public/build' \
               -cf - . | tar -C "$DASHBOARD_DIR" -xf -
 
             rm -rf "$DASHBOARD_DIR/public/build"
