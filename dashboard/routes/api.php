@@ -208,6 +208,14 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
             Route::get('products/{product}', [\App\Http\Controllers\Api\Agent\AgentProductController::class, 'show'])->name('products.show');
             Route::get('products/{product}/tax', [\App\Http\Controllers\Api\Agent\AgentProductController::class, 'tax'])->name('products.tax');
 
+            // Executive Department Operations (Inventory, Orders, HRM, Finance, Logistics, Ops/CSKH)
+            Route::get('inventory', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'inventory'])->name('inventory');
+            Route::get('orders', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'orders'])->name('orders');
+            Route::get('hrm', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'hrm'])->name('hrm');
+            Route::get('finance', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'finance'])->name('finance');
+            Route::get('logistics', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'logistics'])->name('logistics');
+            Route::get('operations', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'operations'])->name('operations');
+
             // Agent Shipping Endpoints
             Route::prefix('shipping')->name('shipping.')->group(function () {
                 Route::get('zones', [\App\Http\Controllers\Api\Agent\AgentShippingController::class, 'zones'])->name('zones');
