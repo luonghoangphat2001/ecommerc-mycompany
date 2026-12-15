@@ -110,26 +110,55 @@ return new class extends Migration
                 );
             }
 
-            Schema::table('shop_product_inventory_stocks', function (Blueprint $table): void {
-                $table->index('shop_product_id', 'shop_prod_inv_product_fk_idx');
-                $table->index(['variant_id', 'warehouse_id'], 'shop_prod_inv_var_wh_idx');
+            $driver = DB::connection()->getDriverName();
+            $isMariaDb = $driver === 'mysql' && str_contains(
+                (string) DB::connection()->getPdo()->getAttribute(\PDO::ATTR_SERVER_VERSION),
+                'MariaDB'
+            );
+
+            $existingIndexes = collect(Schema::getIndexes('shop_product_inventory_stocks'))
+                ->pluck('name')
+                ->all();
+
+            Schema::table('shop_product_inventory_stocks', function (Blueprint $table) use ($existingIndexes): void {
+                if (!in_array('shop_prod_inv_product_fk_idx', $existingIndexes, true)) {
+                    $table->index('shop_product_id', 'shop_prod_inv_product_fk_idx');
+                }
+                if (!in_array('shop_prod_inv_var_wh_idx', $existingIndexes, true)) {
+                    $table->index(['variant_id', 'warehouse_id'], 'shop_prod_inv_var_wh_idx');
+                }
             });
 
-            Schema::table('shop_product_inventory_stocks', function (Blueprint $table): void {
-                $table->dropUnique('product_inventory_unique');
-            });
+            if (in_array('product_inventory_unique', $existingIndexes, true)) {
+                Schema::table('shop_product_inventory_stocks', function (Blueprint $table): void {
+                    $table->dropUnique('product_inventory_unique');
+                });
+            }
 
-            if (DB::connection()->getDriverName() === 'sqlite') {
-                DB::statement(
-                    'CREATE UNIQUE INDEX shop_product_inventory_identity_unique '
-                    . 'ON shop_product_inventory_stocks (shop_product_id, warehouse_id, COALESCE(variant_id, 0))'
-                );
-            } else {
-                DB::statement(
-                    'CREATE UNIQUE INDEX shop_product_inventory_identity_unique '
-                    . 'ON shop_product_inventory_stocks '
-                    . '(shop_product_id, warehouse_id, (COALESCE(variant_id, 0)))'
-                );
+            if (!in_array('shop_product_inventory_identity_unique', $existingIndexes, true)) {
+                if ($driver === 'sqlite') {
+                    DB::statement(
+                        'CREATE UNIQUE INDEX shop_product_inventory_identity_unique '
+                        . 'ON shop_product_inventory_stocks (shop_product_id, warehouse_id, COALESCE(variant_id, 0))'
+                    );
+                } elseif ($isMariaDb) {
+                    if (!Schema::hasColumn('shop_product_inventory_stocks', 'variant_identity')) {
+                        DB::statement(
+                            'ALTER TABLE shop_product_inventory_stocks '
+                            . 'ADD COLUMN variant_identity BIGINT UNSIGNED AS (COALESCE(variant_id, 0)) VIRTUAL'
+                        );
+                    }
+                    DB::statement(
+                        'CREATE UNIQUE INDEX shop_product_inventory_identity_unique '
+                        . 'ON shop_product_inventory_stocks (shop_product_id, warehouse_id, variant_identity)'
+                    );
+                } else {
+                    DB::statement(
+                        'CREATE UNIQUE INDEX shop_product_inventory_identity_unique '
+                        . 'ON shop_product_inventory_stocks '
+                        . '(shop_product_id, warehouse_id, (COALESCE(variant_id, 0)))'
+                    );
+                }
             }
         }
     }
@@ -148,6 +177,9 @@ return new class extends Migration
 
             Schema::table('shop_product_inventory_stocks', function (Blueprint $table) {
                 $table->dropIndex('shop_prod_inv_var_wh_idx');
+                if (Schema::hasColumn('shop_product_inventory_stocks', 'variant_identity')) {
+                    $table->dropColumn('variant_identity');
+                }
                 $table->dropConstrainedForeignId('variant_id');
                 $table->unique(['shop_product_id', 'warehouse_id'], 'product_inventory_unique');
             });

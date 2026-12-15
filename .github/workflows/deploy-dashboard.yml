@@ -158,9 +158,14 @@ jobs:
 
             docker compose -f compose.yml up -d --no-build
 
-            # Wait for dashboard container to be ready and run Laravel deploy tasks
+            # Wait for dashboard container entrypoint to finish before running Laravel deploy tasks
             docker exec ecm-dashboard sh -c '
               set -e
+              i=0
+              while [ "$i" -lt 60 ] && ! pidof apache2 >/dev/null 2>&1; do
+                sleep 1
+                i=$((i + 1))
+              done
               mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
               chmod -R ug+rwX storage bootstrap/cache
               composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
