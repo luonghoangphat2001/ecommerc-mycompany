@@ -200,8 +200,8 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
                 ->middleware('throttle:checkout');
         });
 
-        // Agent API
-        Route::middleware([VerifyAgentToken::class])->prefix('agents')->name('agents.')->group(function () {
+        // Agent API (canonical /api/v1/agents/* + OpenClaw legacy alias /api/v1/storefront/agents/*)
+        $registerAgentRoutes = function (): void {
             Route::get('health', [AgentDashboardController::class, 'health'])->name('health');
             Route::get('metrics', [AgentDashboardController::class, 'metrics'])->name('metrics');
             Route::get('products', [\App\Http\Controllers\Api\Agent\AgentProductController::class, 'index'])->name('products.index');
@@ -216,6 +216,9 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
                 Route::get('track/{trackingNumber}', [\App\Http\Controllers\Api\Agent\AgentShippingController::class, 'track'])->name('track');
                 Route::get('policies', [\App\Http\Controllers\Api\Agent\AgentShippingController::class, 'policies'])->name('policies');
             });
-        });
+        };
+
+        Route::middleware([VerifyAgentToken::class])->prefix('agents')->name('agents.')->group($registerAgentRoutes);
+        Route::middleware([VerifyAgentToken::class])->prefix('storefront/agents')->name('agents.legacy.')->group($registerAgentRoutes);
     });
 });
