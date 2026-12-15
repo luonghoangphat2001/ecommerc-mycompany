@@ -45,14 +45,16 @@ use App\Http\Controllers\Admin\DepartmentCustomerReviewController;
 use App\Http\Controllers\Admin\DepartmentEmployeeContractController;
 use Illuminate\Support\Facades\Route;
 
-Route::redirect('/', '/admin/login');
-Route::redirect('/home', '/admin');
+$adminPrefix = trim((string) config('app.admin_prefix', 'admin'), '/');
+
+Route::redirect('/', '/' . $adminPrefix . '/login');
+Route::redirect('/home', '/' . $adminPrefix);
 
 Route::get('/docs/webhook', function () {
     return view('docs.webhook');
 })->name('docs.webhook');
 
-Route::prefix('admin')->name('admin.')->group(function () {
+Route::prefix($adminPrefix)->name('admin.')->group(function () {
     Route::middleware('setLocale')->group(function () {
         Route::middleware('guest')->group(function () {
             Route::get('/login', [AuthController::class, 'showLogin'])->name('login');

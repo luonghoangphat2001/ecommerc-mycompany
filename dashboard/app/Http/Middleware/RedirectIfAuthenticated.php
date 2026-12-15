@@ -22,7 +22,9 @@ class RedirectIfAuthenticated
 
         foreach ($guards as $guard) {
             if (Auth::guard($guard)->check()) {
-                return redirect(RouteServiceProvider::HOME);
+                $adminPrefix = trim((string) config('app.admin_prefix', 'admin'), '/');
+
+                return redirect('/' . $adminPrefix);
             }
         }
 
