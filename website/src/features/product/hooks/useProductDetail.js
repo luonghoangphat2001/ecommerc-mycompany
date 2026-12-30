@@ -151,6 +151,7 @@ const useProductDetail = (product) => {
         ...product,
         id: product.id,
         price: currentPrice,
+        effective_price: currentPrice,
         old_price: oldPrice,
         variant: selectedVariant,
         variant_id: selectedVariant?.id || null,
