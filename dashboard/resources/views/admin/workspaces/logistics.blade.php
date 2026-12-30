@@ -12,7 +12,7 @@
             </h4>
             <ul style="margin: 0; padding-left: 18px; font-size: 12.5px;">
                 @foreach($lowStockAlerts as $alert)
-                    <li><strong>{{ $alert->title }}</strong> (<span class="mono">{{ __('workspace.logistics.tables.inventory.sku') }} {{ $alert->sku }}</span>) — {{ __('workspace.logistics.alerts.current') }} <strong class="mono">{{ $alert->stock_quantity }}</strong> ({{ __('workspace.logistics.alerts.threshold') }} {{ $alert->low_stock_threshold }})</li>
+                    <li><strong>{{ $alert->name }}</strong> (<span class="mono">{{ __('workspace.logistics.tables.inventory.sku') }} {{ $alert->sku }}</span>) — {{ __('workspace.logistics.alerts.current') }} <strong class="mono">{{ $alert->stock_quantity }}</strong> ({{ __('workspace.logistics.alerts.threshold') }} {{ $alert->low_stock_threshold }})</li>
                 @endforeach
             </ul>
         </div>

@@ -25,6 +25,7 @@ class RefundOrderAction
         protected LoyaltyRepositoryInterface $loyaltyRepository,
         protected ClawbackPointsAction $clawbackPointsAction,
         protected RevertStockAction $revertStockAction,
+        protected UpdateOrderStatusAction $updateOrderStatusAction,
     ) {}
 
     /**
@@ -87,10 +88,10 @@ class RefundOrderAction
                 }
             }
 
-            // 2. Adjust Order Status if full refund
+            // 2. A completed order becomes refunded once its whole total went back
             $totalRefunded = $this->refundRepository->getTotalRefunded($order);
-            if ($totalRefunded >= $order->total) {
-                $this->orderRepository->update($order->id, ['status' => OrderStatus::Refunded]);
+            if ($totalRefunded >= $order->total && $order->status->canTransitionTo(OrderStatus::Refunded)) {
+                $this->updateOrderStatusAction->execute($order, OrderStatus::Refunded);
             }
 
             // 3. Perform Loyalty Point Clawback

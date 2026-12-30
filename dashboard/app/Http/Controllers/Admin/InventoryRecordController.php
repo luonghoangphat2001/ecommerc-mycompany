@@ -11,6 +11,7 @@ use App\Models\InventoryRecord;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 
 class InventoryRecordController extends BaseCrudController
 {
@@ -67,10 +68,12 @@ class InventoryRecordController extends BaseCrudController
                     'TRANSFER' => $isEn ? 'Transfer' : 'Điều chuyển kho',
                 ],
             ],
+            // Read-only: the status changes only when the record is processed.
             'status' => [
                 'label' => $isEn ? 'Status' : 'Trạng thái',
                 'type' => 'select',
-                'rules' => ['required', 'string'],
+                'hideOnForm' => true,
+                'hideOnImport' => true,
                 'options' => [
                     'DRAFT' => $isEn ? 'Draft' : 'Bản nháp',
                     'COMPLETED' => $isEn ? 'Completed' : 'Hoàn thành',
@@ -93,10 +96,33 @@ class InventoryRecordController extends BaseCrudController
 
     protected function mutateData(array $data, ?Model $record = null): array
     {
-        unset($data['items_json']);
-        $data['status'] = $data['status'] ?? 'DRAFT';
+        unset($data['items_json'], $data['status']);
+
+        if (! $record) {
+            $data['status'] = 'DRAFT';
+        }
 
         return $data;
+    }
+
+    protected function persistRecord(Request $request, ?Model $record = null): Model
+    {
+        return DB::transaction(function () use ($request, $record): Model {
+            if ($record) {
+                $record = $this->inventoryService->lockDraftRecord($record->getKey());
+            }
+
+            return parent::persistRecord($request, $record);
+        });
+    }
+
+    public function destroy(int $id): RedirectResponse
+    {
+        return DB::transaction(function () use ($id): RedirectResponse {
+            $this->inventoryService->lockDraftRecord($id);
+
+            return parent::destroy($id);
+        });
     }
 
     protected function afterSave(Model $record, Request $request): void

@@ -34,7 +34,7 @@ class RevertStockAction
     /**
      * Revert stock for an individual order item based on product type (Simple, Variable, Combo).
      */
-    public function revertOrderItem(OrderItem $item): void
+    public function revertOrderItem(OrderItem $item, string $cause = 'Order cancelled'): void
     {
         $metadata = $item->metadata ?? [];
         $order = $item->order;
@@ -53,12 +53,12 @@ class RevertStockAction
                 if (! empty($component['variant_id'])) {
                     $variant = $this->productRepository->findVariantById((int) $component['variant_id']);
                     if ($variant) {
-                        $this->restoreVariantStock($variant, $qtyToRestore, $order, 'Order cancelled - combo variant component restoration');
+                        $this->restoreVariantStock($variant, $qtyToRestore, $order, "{$cause} - combo variant component restoration");
                     }
                 } elseif (! empty($component['product_id'])) {
                     $product = $this->productRepository->find((int) $component['product_id']);
                     if ($product) {
-                        $this->restoreProductStock($product, $qtyToRestore, $order, 'Order cancelled - combo product component restoration');
+                        $this->restoreProductStock($product, $qtyToRestore, $order, "{$cause} - combo product component restoration");
                     }
                 }
             }
@@ -76,7 +76,7 @@ class RevertStockAction
 
             $variant = $this->productRepository->findVariantById((int) $item->variant_id);
             if ($variant) {
-                $this->restoreVariantStock($variant, $item->qty, $order, 'Order cancelled - variant stock restoration');
+                $this->restoreVariantStock($variant, $item->qty, $order, "{$cause} - variant stock restoration");
 
                 return;
             }
@@ -92,7 +92,7 @@ class RevertStockAction
 
             $product = $this->productRepository->find((int) $item->shop_product_id);
             if ($product) {
-                $this->restoreProductStock($product, $item->qty, $order, 'Order cancelled - simple product stock restoration');
+                $this->restoreProductStock($product, $item->qty, $order, "{$cause} - simple product stock restoration");
             }
         }
     }

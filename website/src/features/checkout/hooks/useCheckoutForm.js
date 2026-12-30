@@ -4,6 +4,7 @@ import useCartStore from '../../cart/store/useCartStore';
 import useSettingsStore from '../../../store/useSettingsStore';
 import useUserAddress from '../../address/hooks/useUserAddress';
 import orderService from '../../order/services/orderService';
+import { clearIdempotencyKey, getIdempotencyKey } from '../services/idempotencyKey';
 import { unwrapApiList, unwrapApiObject } from '../../../api/apiResponse';
 
 const useCheckoutForm = (initialUser) => {
@@ -189,6 +190,7 @@ const useCheckoutForm = (initialUser) => {
         },
         items: items.map(item => ({
           product_id: item.id,
+          variant_id: item.variant_id || null,
           qty: item.quantity,
           price: item.effective_price ?? item.price
         })),
@@ -202,14 +204,16 @@ const useCheckoutForm = (initialUser) => {
         grand_total: summary?.total || 0,
       };
 
-      const response = await orderService.create(orderData);
+      const response = await orderService.create(orderData, getIdempotencyKey(orderData));
       const order = unwrapApiObject(response);
 
+      clearIdempotencyKey();
       clearCart();
       navigate('/checkout/success', { state: { order } });
     } catch (err) {
       console.error('Checkout error:', err);
-      const validationErrors = err.response?.data?.errors;
+      // The API puts the messages of a 422 response in `data`, keyed by field.
+      const validationErrors = err.response?.status === 422 ? err.response.data?.data : null;
       const firstErrorMessage = validationErrors ? Object.values(validationErrors).flat()[0] : null;
       setError(firstErrorMessage || err.response?.data?.message || translate('checkout.generic_error'));
     } finally {

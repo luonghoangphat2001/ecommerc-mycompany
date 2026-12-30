@@ -154,6 +154,8 @@ return [
     'date_to' => 'To date',
     'order_code' => 'Order code',
     'status_updated' => 'Order status updated',
+    'transition_not_allowed' => 'An order cannot move from ":from" to ":to".',
+    'quantity_locked' => 'Quantities cannot change while the order is ":status".',
     'payment_added' => 'Payment added',
     'refund_created' => 'Refund created',
     'coupon_not_found' => 'Coupon code does not exist.',

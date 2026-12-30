@@ -28,4 +28,9 @@ interface RefundServiceInterface
      * @throws \Exception
      */
     public function validateRefundAvailability(Order $order, float $amount): bool;
+
+    /**
+     * The part of the order total that was not refunded yet.
+     */
+    public function getRefundableAmount(Order $order): int;
 }
