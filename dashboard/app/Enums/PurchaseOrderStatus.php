@@ -4,6 +4,7 @@ namespace App\Enums;
 
 enum PurchaseOrderStatus: string
 {
+    case Draft = 'draft';
     case Shipping = 'shipping';
     case Partial = 'partial';
     case Completed = 'completed';
@@ -15,6 +16,7 @@ enum PurchaseOrderStatus: string
     public function label(): string
     {
         return match ($this) {
+            self::Draft => 'Draft',
             self::Shipping => 'Shipping',
             self::Partial => 'Partially Delivered',
             self::Completed => 'Completed',
@@ -28,6 +30,7 @@ enum PurchaseOrderStatus: string
     public function labelVi(): string
     {
         return match ($this) {
+            self::Draft => 'Bản nháp',
             self::Shipping => 'Đang giao',
             self::Partial => 'Giao 1 phần',
             self::Completed => 'Hoàn thành',
@@ -38,6 +41,7 @@ enum PurchaseOrderStatus: string
     public function color(): string
     {
         return match ($this) {
+            self::Draft => 'secondary',
             self::Shipping => 'info',
             self::Partial => 'warning',
             self::Completed => 'success',
