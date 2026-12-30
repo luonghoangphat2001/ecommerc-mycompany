@@ -1,31 +1,20 @@
 import { useQuery } from '@tanstack/react-query';
 import menuApi from '../services/menuApi';
-import { unwrapApiList, unwrapApiObject } from '../../../api/apiResponse';
+import { unwrapApiList } from '../../../api/apiResponse';
 import useSettingsStore from '../../../store/useSettingsStore';
 
 /**
- * Hook to fetch menu data from API
+ * Hook to get one menu. It reads the menu list, because a shop without that menu is normal:
+ * callers then use their default links, and asking for the menu itself would answer 404.
+ * All menus on a page share the same request.
  */
 export const useMenu = (slug = 'main-menu') => {
-  const language = useSettingsStore((state) => state.language);
-  const { data, isLoading, error } = useQuery({
-    queryKey: ['menu', slug, language],
-    queryFn: async () => {
-      try {
-        const response = await menuApi.getMenuBySlug(slug);
-        return unwrapApiObject(response);
-      } catch (error) {
-        // Silently fallback if menu not found
-        return { menu_items: [] };
-      }
-    },
-    staleTime: 1000 * 60 * 30, // 30 minutes
-    retry: false,
-  });
+  const { menus, isLoading, error } = useAllMenus();
+  const menu = menus.find((item) => item.slug === slug);
 
   return {
-    menu: data,
-    menuItems: data?.menu_items || [],
+    menu,
+    menuItems: menu?.menu_items || [],
     isLoading,
     error,
   };
