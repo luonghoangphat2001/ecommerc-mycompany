@@ -13,6 +13,36 @@ enum OrderStatus: string
     case Refunded = 'refunded';
 
     /**
+     * Statuses an order may move to next. Same table as ORDER_TRANSITIONS of dan_ops in dan_agency.
+     *
+     * @return list<self>
+     */
+    public function allowedTransitions(): array
+    {
+        return match ($this) {
+            self::Pending => [self::New, self::Processing, self::Cancelled],
+            self::New => [self::Processing, self::Cancelled],
+            self::Processing => [self::Delivering, self::Cancelled],
+            self::Delivering => [self::Completed, self::Cancelled],
+            self::Completed => [self::Refunded],
+            self::Cancelled, self::Refunded => [],
+        };
+    }
+
+    public function canTransitionTo(self $next): bool
+    {
+        return in_array($next, $this->allowedTransitions(), true);
+    }
+
+    /**
+     * Quantities are fixed once the goods have left the warehouse.
+     */
+    public function allowsQuantityChange(): bool
+    {
+        return in_array($this, [self::Pending, self::New, self::Processing], true);
+    }
+
+    /**
      * Default label (English).
      */
     public function label(): string

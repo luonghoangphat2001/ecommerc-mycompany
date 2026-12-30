@@ -154,6 +154,8 @@ return [
     'date_to' => 'Đến ngày',
     'order_code' => 'Mã đơn',
     'status_updated' => 'Đã cập nhật trạng thái đơn hàng',
+    'transition_not_allowed' => 'Không thể chuyển đơn từ ":from" sang ":to".',
+    'quantity_locked' => 'Không đổi được số lượng khi đơn ở trạng thái ":status".',
     'payment_added' => 'Đã thêm thanh toán',
     'refund_created' => 'Đã tạo hoàn tiền',
     'coupon_not_found' => 'Mã giảm giá không tồn tại trong hệ thống.',

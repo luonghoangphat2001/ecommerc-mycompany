@@ -2,7 +2,6 @@
 
 @section('content')
     @php
-        $statusValue = $order->status instanceof \BackedEnum ? $order->status->value : (string) $order->status;
         $discountTotal = $order->coupons->sum('discount_amount');
         $loyaltyDiscountTotal = $orderService->getLoyaltyDiscountTotal($order);
         $internalNote = $order->internal_note ?? '';
@@ -60,7 +59,7 @@
                                 </tr>
                             </thead>
                             <tbody id="items-table-body">
-                                @foreach ($order->productItems as $index => $item)
+                                @foreach ($order->items as $index => $item)
                                     <tr class="order-item-row">
                                         <td>
                                             <input type="hidden" name="items[{{ $index }}][id]" value="{{ $item->id }}">
@@ -73,7 +72,7 @@
                                             <input type="number" class="item-input js-item-price mono" name="items[{{ $index }}][unit_price]" value="{{ $item->unit_price }}" min="0" step="1">
                                         </td>
                                         <td>
-                                            <input type="number" class="item-input js-item-qty mono" name="items[{{ $index }}][qty]" value="{{ $item->qty }}" min="1" step="1">
+                                            <input type="number" class="item-input js-item-qty mono" name="items[{{ $index }}][qty]" value="{{ $item->qty }}" min="1" step="1" @readonly(! $order->status->allowsQuantityChange())>
                                         </td>
                                         <td class="text-right font-bold mono js-item-total-display">
                                             {{ number_format($item->unit_price * $item->qty, 0, ',', '.') }}
@@ -218,8 +217,8 @@
                         <div class="form-row">
                             <label class="form-label">{{ __('admin.order.order_status') }}</label>
                             <select name="status" class="form-control">
-                                @foreach(['pending', 'new', 'processing', 'delivering', 'completed', 'cancelled', 'refunded'] as $s)
-                                    <option value="{{ $s }}" @selected($statusValue === $s)>{{ \App\Support\Admin::orderStatus($s) }}</option>
+                                @foreach([$order->status, ...$order->status->allowedTransitions()] as $status)
+                                    <option value="{{ $status->value }}" @selected($order->status === $status)>{{ \App\Support\Admin::orderStatus($status) }}</option>
                                 @endforeach
                             </select>
                         </div>

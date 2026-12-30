@@ -5,7 +5,9 @@ namespace App\Ecommerce\Order\Services;
 use App\Ecommerce\Address\DTOs\Address\AddressDTO;
 use App\Ecommerce\Checkout\DTOs\CheckoutRequestDTO;
 use App\Ecommerce\Checkout\Services\CheckoutCalculatorService;
-use App\Ecommerce\Inventory\Actions\RevertStockAction;
+use App\Ecommerce\Order\Actions\ChangeOrderItemQuantityAction;
+use App\Ecommerce\Order\Actions\UpdateOrderStatusAction;
+use App\Ecommerce\Order\Concerns\LocksOrderForUpdate;
 use App\Ecommerce\Order\Contracts\OrderRepositoryInterface;
 use App\Ecommerce\Order\Contracts\OrderServiceInterface;
 use App\Ecommerce\Order\Contracts\RefundServiceInterface;
@@ -14,6 +16,7 @@ use App\Ecommerce\Order\Events\OrderCreated;
 use App\Ecommerce\Product\Contracts\TaxServiceInterface;
 use App\Ecommerce\Shipping\Contracts\ShippingServiceInterface;
 use App\Enums\PaymentStatus;
+use App\Enums\RefundType;
 use App\Jobs\SendOrderEmailJob;
 use App\Mail\OrderAdminMail;
 use App\Mail\OrderCustomerMail;
@@ -30,6 +33,7 @@ use Illuminate\Support\Facades\Mail;
 class OrderService implements OrderServiceInterface
 {
     use HandleTransactions;
+    use LocksOrderForUpdate;
 
     protected $orderRepository;
 
@@ -41,7 +45,9 @@ class OrderService implements OrderServiceInterface
 
     protected $refundService;
 
-    protected RevertStockAction $revertStockAction;
+    protected UpdateOrderStatusAction $updateOrderStatusAction;
+
+    protected ChangeOrderItemQuantityAction $changeOrderItemQuantityAction;
 
     protected MailSettings $mailSettings;
 
@@ -51,7 +57,8 @@ class OrderService implements OrderServiceInterface
         ShippingServiceInterface $shippingService,
         CheckoutCalculatorService $calculator,
         RefundServiceInterface $refundService,
-        RevertStockAction $revertStockAction,
+        UpdateOrderStatusAction $updateOrderStatusAction,
+        ChangeOrderItemQuantityAction $changeOrderItemQuantityAction,
         MailSettings $mailSettings
     ) {
         $this->orderRepository = $orderRepository;
@@ -59,7 +66,8 @@ class OrderService implements OrderServiceInterface
         $this->shippingService = $shippingService;
         $this->calculator = $calculator;
         $this->refundService = $refundService;
-        $this->revertStockAction = $revertStockAction;
+        $this->updateOrderStatusAction = $updateOrderStatusAction;
+        $this->changeOrderItemQuantityAction = $changeOrderItemQuantityAction;
         $this->mailSettings = $mailSettings;
     }
 
@@ -89,6 +97,8 @@ class OrderService implements OrderServiceInterface
     public function updateOrder(Order $order, array $data): Order
     {
         return $this->useTransaction(function () use ($order, $data) {
+            $order = $this->lockOrderForUpdate($order);
+
             // 1. Update basic order data (if any other than status)
             $orderData = Arr::except($data, [
                 'items', 'internal_note', 'shipping', 'billing', 'status',
@@ -99,49 +109,32 @@ class OrderService implements OrderServiceInterface
                 $this->orderRepository->update($order->id, $orderData);
             }
 
-            // 2. Handle Status Update
-            if (isset($data['status']) && $data['status'] !== $order->status->value) {
-                $newStatus = OrderStatus::from($data['status']);
-                $this->updateStatus($order, $newStatus);
-
-                // Handle Refund creation if status changed to refunded
-                if ($newStatus === OrderStatus::Refunded) {
-                    $refundType = $data['refund_type'] ?? 'full';
-                    $refundAmount = $refundType === 'full' ? $order->total : (int) ($data['refund_amount'] ?? 0);
-                    $refundReason = $data['refund_reason'] ?? '';
-
-                    if ($refundAmount > 0) {
-                        $this->processRefundOrThrow(
-                            $order,
-                            $refundAmount,
-                            $refundReason,
-                            $refundType,
-                            'update_order_refund_failed',
-                            'Refund process failed during order update.',
-                            ['refund_amount' => $refundAmount]
-                        );
-                    }
-                }
-            }
-
-            // 3. Update order items (prices and quantities)
+            // 2. Update order items (prices and quantities)
             if (isset($data['items']) && is_array($data['items'])) {
                 foreach ($data['items'] as $itemData) {
                     // Only update existing product items
-                    $order->items()->where('id', $itemData['id'])->update([
-                        'qty' => $itemData['qty'],
+                    $item = $order->items()->find($itemData['id']);
+                    if (! $item) {
+                        continue;
+                    }
+
+                    $quantity = (int) $itemData['qty'];
+                    if ($quantity !== $item->qty) {
+                        $this->changeOrderItemQuantityAction->execute($item, $quantity);
+                    }
+                    $item->update([
                         'unit_price' => $itemData['unit_price'],
-                        'total' => $itemData['qty'] * $itemData['unit_price'],
+                        'total' => $quantity * $itemData['unit_price'],
                     ]);
                 }
             }
 
-            // 4. Update internal note
+            // 3. Update internal note
             if (array_key_exists('internal_note', $data)) {
                 $order->internal_note = $data['internal_note'];
             }
 
-            // 4.5 Update extra fees & promotions
+            // 4. Update extra fees & promotions
             if (array_key_exists('shipping_method_id', $data)) {
                 if ($data['shipping_method_id']) {
                     $method = $this->shippingService->resolveMethod((int) $data['shipping_method_id']);
@@ -189,8 +182,50 @@ class OrderService implements OrderServiceInterface
                 $order->billingAddress->update($data['billing']);
             }
 
-            return $this->recalculateTotals($order->fresh());
+            $order = $this->recalculateTotals($order->fresh());
+
+            // 6. The status comes last: a cancellation returns the quantities set above
+            // and a refund is measured against the recalculated total.
+            $newStatus = isset($data['status']) ? OrderStatus::from($data['status']) : $order->status;
+            if ($newStatus !== $order->status) {
+                if ($newStatus === OrderStatus::Refunded) {
+                    $this->refundOnUpdate($order, $data);
+                } else {
+                    $this->updateStatus($order, $newStatus);
+                }
+            }
+
+            return $order->refresh();
         });
+    }
+
+    /**
+     * A partial refund leaves the order completed. It becomes refunded once its whole total went back.
+     */
+    private function refundOnUpdate(Order $order, array $data): void
+    {
+        $this->updateOrderStatusAction->ensureAllowed($order, OrderStatus::Refunded);
+
+        $refundable = $this->refundService->getRefundableAmount($order);
+        $type = RefundType::from($data['refund_type'] ?? RefundType::Full->value);
+        $amount = $type === RefundType::Full ? $refundable : (int) ($data['refund_amount'] ?? 0);
+
+        // A completed order without a total left has nothing to pay back.
+        if ($type === RefundType::Partial || $refundable > 0) {
+            $this->processRefundOrThrow(
+                $order,
+                $amount,
+                $data['refund_reason'] ?? '',
+                $type->value,
+                'update_order_refund_failed',
+                'Refund process failed during order update.',
+                ['refund_amount' => $amount]
+            );
+        }
+
+        if ($amount >= $refundable) {
+            $this->updateStatus($order, OrderStatus::Refunded);
+        }
     }
 
     /**
@@ -198,7 +233,7 @@ class OrderService implements OrderServiceInterface
      */
     public function updateStatus(Order $order, OrderStatus $newStatus): bool
     {
-        return $this->orderRepository->update($order->id, ['status' => $newStatus]);
+        return $this->updateOrderStatusAction->execute($order, $newStatus);
     }
 
     /**
@@ -328,28 +363,7 @@ class OrderService implements OrderServiceInterface
      */
     public function cancel(Order $order, string $reason): bool
     {
-        return $this->useTransaction(function () use ($order, $reason) {
-            $order = $this->orderRepository->find($order->id) ?? $order;
-
-            // Cancellation is a state transition. Replaying it must not restore stock twice.
-            if ($order->status === OrderStatus::Cancelled
-                || ($order->status instanceof OrderStatus && $order->status === OrderStatus::Cancelled)
-                || $order->status === OrderStatus::Cancelled->value) {
-                return true;
-            }
-
-            $order->update([
-                'cancellation_reason' => $reason,
-                'cancelled_at' => now(),
-            ]);
-
-            // Revert stock for all product items (simple, variable, combo)
-            foreach ($order->items as $item) {
-                $this->revertStockAction->revertOrderItem($item);
-            }
-
-            return $this->updateStatus($order, OrderStatus::Cancelled);
-        });
+        return $this->updateOrderStatusAction->execute($order, OrderStatus::Cancelled, ['cancellation_reason' => $reason]);
     }
 
     /**
