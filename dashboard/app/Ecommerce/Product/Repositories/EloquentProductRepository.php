@@ -59,7 +59,7 @@ class EloquentProductRepository extends BaseRepository implements ProductReposit
      */
     public function getLowStockCount(): int
     {
-        return $this->model->whereColumn('qty', '<', 'security_stock')->count();
+        return $this->model->whereRaw(Product::realStockSql() . ' < shop_products.security_stock')->count();
     }
 
     /**

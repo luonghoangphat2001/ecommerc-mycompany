@@ -35,13 +35,14 @@ class LogisticsRepository implements LogisticsRepositoryInterface
     public function getLowStockAlerts(string $period = 'all')
     {
         return $this->lowStockProductsQuery()
-            ->select(['id', 'name', 'sku', 'qty as stock_quantity', 'security_stock as low_stock_threshold'])
+            ->select(['id', 'name', 'sku', 'security_stock as low_stock_threshold'])
+            ->selectRaw(Product::realStockSql() . ' as stock_quantity')
             ->get();
     }
 
     private function lowStockProductsQuery()
     {
-        return Product::query()->whereColumn('qty', '<=', 'security_stock');
+        return Product::query()->whereRaw(Product::realStockSql() . ' <= shop_products.security_stock');
     }
 
     public function getInventoryStocks(string $period = 'all')

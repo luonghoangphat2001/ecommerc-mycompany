@@ -3,6 +3,9 @@
 return [
     'price_mismatch' => 'Product price has changed. Please refresh your cart.',
     'insufficient_stock' => 'Insufficient stock for one or more products in the order.',
+    'record_already_processed' => 'This inventory record has been processed, so it cannot be edited, deleted or processed again. Create a new record to adjust stock.',
+    'transfer_target_required' => 'A transfer needs a target warehouse that is different from the source warehouse.',
+    'transfer_variant_unsupported' => 'Products with variants cannot be transferred yet, because record lines do not state the variant.',
     'concurrency_collision' => 'Stock was updated by another request. Please try again.',
 
     /* API Success & Error Messages */
