@@ -70,7 +70,7 @@ class DashboardService
                 ->take(5)
                 ->get(),
             'pendingPurchaseOrders' => DepartmentPurchaseOrder::with('department')
-                ->whereIn('status', ['pending', 'shipping', 'partial'])
+                ->whereIn('status', ['draft', 'pending', 'shipping', 'partial'])
                 ->latest('id')
                 ->take(5)
                 ->get(),

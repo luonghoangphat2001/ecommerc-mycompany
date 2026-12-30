@@ -2,10 +2,14 @@ import { useState, useMemo, useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import productApi from '../services/productApi';
 import useCartStore from '../../cart/store/useCartStore';
+import useSettingsStore from '../../../store/useSettingsStore';
 import toast from 'react-hot-toast';
 
 const useProductDetail = (product) => {
   const addToCart = useCartStore((state) => state.addToCart);
+  // The API refuses these lists while the module is off, so ask only once the settings say it is on.
+  const upsellEnabled = useSettingsStore((state) => state.settings?.marketing?.upsell_enabled === true);
+  const crossSellEnabled = useSettingsStore((state) => state.settings?.marketing?.cross_sell_enabled === true);
   const [quantity, setQuantity] = useState(1);
   const [selectedAttributes, setSelectedAttributes] = useState({});
   const [selectedVariant, setSelectedVariant] = useState(null);
@@ -63,7 +67,7 @@ const useProductDetail = (product) => {
   const { data: upsellsData } = useQuery({
     queryKey: ['product-upsells', productId],
     queryFn: () => productApi.getUpsellProducts(productId),
-    enabled: !!productId && !!product,
+    enabled: !!productId && !!product && upsellEnabled,
     staleTime: 1000 * 60 * 5,
     retry: false,
   });
@@ -72,7 +76,7 @@ const useProductDetail = (product) => {
   const { data: crossSellsData } = useQuery({
     queryKey: ['product-cross-sells', productId],
     queryFn: () => productApi.getCrossSellProducts(productId),
-    enabled: !!productId && !!product,
+    enabled: !!productId && !!product && crossSellEnabled,
     staleTime: 1000 * 60 * 5,
     retry: false,
   });

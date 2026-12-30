@@ -16,7 +16,7 @@ class LogisticsRepository implements LogisticsRepositoryInterface
         $totalStock = ShopProductInventoryStock::sum('stock_quantity');
         $lowStock = $this->lowStockProductsQuery()->count();
         $poMetrics = DepartmentPurchaseOrder::query()
-            ->selectRaw('COUNT(*) as total_pos')
+            ->selectRaw("SUM(CASE WHEN status <> 'draft' THEN 1 ELSE 0 END) as total_pos")
             ->selectRaw("SUM(CASE WHEN status IN ('shipping', 'partial') THEN 1 ELSE 0 END) as pending_pos")
             ->first();
         $pendingPOs = (int) ($poMetrics->pending_pos ?? 0);

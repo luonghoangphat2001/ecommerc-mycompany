@@ -109,6 +109,7 @@ return [
             'partial' => 'Nhập kho 1 phần',
             'completed' => 'Hoàn tất',
             'defective' => 'Hàng lỗi / Hoàn',
+            'draft' => 'Bản nháp',
         ],
         'actions' => [
             'create_po' => '+ Tạo PO Mới',

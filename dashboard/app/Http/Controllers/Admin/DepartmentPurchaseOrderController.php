@@ -69,7 +69,7 @@ class DepartmentPurchaseOrderController extends BaseCrudController
             'status' => [
                 'label' => 'Trạng thái',
                 'type' => 'select',
-                'rules' => ['required', 'in:pending,shipping,partial,completed,defective_return'],
+                'rules' => ['required', 'in:draft,pending,shipping,partial,completed,defective_return'],
                 'options' => PurchaseOrderStatus::options(),
             ],
         ];

@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'menu_not_found' => 'Menu not found.',
     'price_mismatch' => 'Product price has changed. Please refresh your cart.',
     'insufficient_stock' => 'Insufficient stock for one or more products in the order.',
     'record_already_processed' => 'This inventory record has been processed, so it cannot be edited, deleted or processed again. Create a new record to adjust stock.',

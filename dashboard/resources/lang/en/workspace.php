@@ -115,6 +115,7 @@ return [
             'partial' => 'Partial Receipt',
             'completed' => 'Completed',
             'defective' => 'Defective / Return',
+            'draft' => 'Draft',
         ],
         'actions' => [
             'create_po' => '+ Create New PO',

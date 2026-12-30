@@ -1,6 +1,7 @@
 <?php
 
 return [
+    'menu_not_found' => 'Không tìm thấy menu.',
     'price_mismatch' => 'Giá sản phẩm đã thay đổi. Vui lòng kiểm tra lại giỏ hàng.',
     'insufficient_stock' => 'Không đủ tồn kho cho một hoặc nhiều sản phẩm trong đơn hàng.',
     'record_already_processed' => 'Phiếu kho đã xử lý nên không thể sửa, xóa hoặc xử lý lại. Hãy lập phiếu mới để điều chỉnh.',
