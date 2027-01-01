@@ -13,9 +13,9 @@ class CustomerResolverService implements CustomerResolverServiceInterface
      */
     public function resolveCustomerId(Request $request, ?string $email = null): ?int
     {
-        // 1. Check via request user (Passport/Bearer token)
-        if ($request->user()) {
-            return $request->user()->id;
+        // 1. Check via request user (Passport/Bearer token or default guard)
+        if ($user = $request->user('api') ?? $request->user()) {
+            return $user->id;
         }
 
         // 2. Check via web session authentication

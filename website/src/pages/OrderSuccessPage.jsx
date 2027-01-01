@@ -2,9 +2,11 @@ import React, { useEffect } from "react"
 import { useLocation, Link, useNavigate } from "react-router-dom"
 import { CheckCircle, Package, ShoppingBag } from "lucide-react"
 import useSettingsStore from "../store/useSettingsStore"
+import useAuthStore from "../features/auth/store/useAuthStore"
 import Logo from "../components/common/Logo"
 
 const OrderSuccessPage = () => {
+    const isAuthenticated = useAuthStore((state) => state.isAuthenticated)
     const translate = useSettingsStore((state) => state.translate)
     const storeName = useSettingsStore(
         (state) => state.getSetting("general.site_name") || state.getSetting("general.store_name") || "NovaStore"
@@ -65,13 +67,15 @@ const OrderSuccessPage = () => {
                         <ShoppingBag size={16} />
                         <span>{translate("checkout.continue_shopping")}</span>
                     </Link>
-                    <Link
-                        to="/my-account?tab=orders"
-                        className="w-full sm:w-auto bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold py-2.5 px-5 rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
-                    >
-                        <Package size={16} />
-                        <span>{translate("checkout.view_orders")}</span>
-                    </Link>
+                    {isAuthenticated && (
+                        <Link
+                            to="/my-account?tab=orders"
+                            className="w-full sm:w-auto bg-white border border-slate-300 hover:bg-slate-50 text-slate-700 font-semibold py-2.5 px-5 rounded-lg transition-colors flex items-center justify-center gap-2 text-sm"
+                        >
+                            <Package size={16} />
+                            <span>{translate("checkout.view_orders")}</span>
+                        </Link>
+                    )}
                 </div>
             </div>
 

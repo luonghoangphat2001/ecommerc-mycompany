@@ -29,7 +29,7 @@ class HandleIdempotency
 
         $scope = implode(':', [
             'idempotency',
-            (string) ($request->user()?->getAuthIdentifier() ?? 'guest'),
+            (string) ($request->user('api')?->getAuthIdentifier() ?? $request->user()?->getAuthIdentifier() ?? 'guest'),
             (string) ($request->route()?->getName() ?? $request->path()),
             hash('sha256', $idempotencyKey),
         ]);

@@ -52,7 +52,7 @@ function App() {
               
               <Route 
                 path="checkout" 
-                element={isAuthenticated ? <CheckoutPage /> : <Navigate to="/login" />} 
+                element={<CheckoutPage />} 
               />
               <Route 
                 path="checkout/success" 

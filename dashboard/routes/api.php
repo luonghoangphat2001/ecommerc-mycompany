@@ -76,8 +76,10 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
             Route::post('refresh-token', [AuthController::class, 'refreshToken']);
         });
 
-        // Public Order Tracking
+        // Public Order Tracking & Guest Checkout
         Route::get('orders/track/{number}', [OrderController::class, 'track']);
+        Route::post('orders', [OrderController::class, 'store'])
+            ->middleware(['throttle:checkout', HandleIdempotency::class]);
 
         // Address Metadata (Countries/States)
         Route::prefix('addresses')->group(function () {
@@ -190,11 +192,9 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
             Route::get('coupons', [CouponController::class, 'index']);
             Route::get('coupons/my-usages', [CouponController::class, 'myUsages']);
 
-            // Orders
+            // Orders (Authenticated)
             Route::post('orders/{order}/cancel', [OrderController::class, 'cancel'])
                 ->middleware(HandleIdempotency::class);
-            Route::post('orders', [OrderController::class, 'store'])
-                ->middleware(['throttle:checkout', HandleIdempotency::class]);
             Route::apiResource('orders', OrderController::class)
                 ->except(['store'])
                 ->middleware('throttle:checkout');
