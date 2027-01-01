@@ -3,6 +3,8 @@
 return [
     
     'default' => [
+        'title' => 'Workspace',
+        'description' => 'Department overview and operations tasks',
         'statuses' => [
             'active' => 'Active',
             'suspended' => 'Suspended',
@@ -113,6 +115,7 @@ return [
             'partial' => 'Partial Receipt',
             'completed' => 'Completed',
             'defective' => 'Defective / Return',
+            'draft' => 'Draft',
         ],
         'actions' => [
             'create_po' => '+ Create New PO',

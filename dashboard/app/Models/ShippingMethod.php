@@ -2,14 +2,20 @@
 
 namespace App\Models;
 
+use App\Enums\ShippingMethodType;
+use App\Support\Localization;
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
+use Spatie\Translatable\HasTranslations;
 
 class ShippingMethod extends Model
 {
     use HasFactory;
+    use HasTranslations;
 
     protected $table = 'shop_shipping_methods';
+
+    public array $translatable = ['name'];
 
     protected $fillable = [
         'shipping_zone_id',
@@ -20,6 +26,7 @@ class ShippingMethod extends Model
     ];
 
     protected $casts = [
+        'type' => ShippingMethodType::class,
         'settings' => 'array',
         'is_enabled' => 'boolean',
     ];
@@ -27,5 +34,15 @@ class ShippingMethod extends Model
     public function zone()
     {
         return $this->belongsTo(ShippingZone::class, 'shipping_zone_id');
+    }
+
+    public function getDescriptionAttribute(): ?string
+    {
+        $desc = $this->settings['description'] ?? null;
+        if (is_array($desc)) {
+            return Localization::value($desc);
+        }
+
+        return is_string($desc) ? $desc : null;
     }
 }

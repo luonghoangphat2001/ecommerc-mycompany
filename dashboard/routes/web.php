@@ -1,6 +1,7 @@
 <?php
 
 use App\Http\Controllers\Admin\AuthController;
+use App\Http\Controllers\Admin\AttributeController;
 use App\Http\Controllers\Admin\BrandController;
 use App\Http\Controllers\Admin\DashboardController;
 use App\Http\Controllers\Admin\LanguageLineController;
@@ -44,14 +45,16 @@ use App\Http\Controllers\Admin\DepartmentCustomerReviewController;
 use App\Http\Controllers\Admin\DepartmentEmployeeContractController;
 use Illuminate\Support\Facades\Route;
 
-Route::redirect('/', '/admin/login');
-Route::redirect('/home', '/admin');
+$adminPrefix = trim((string) config('app.admin_prefix', 'admin'), '/');
+
+Route::redirect('/', '/' . $adminPrefix . '/login');
+Route::redirect('/home', '/' . $adminPrefix);
 
 Route::get('/docs/webhook', function () {
     return view('docs.webhook');
 })->name('docs.webhook');
 
-Route::prefix('admin')->name('admin.')->group(function () {
+Route::prefix($adminPrefix)->name('admin.')->group(function () {
     Route::middleware('setLocale')->group(function () {
         Route::middleware('guest')->group(function () {
             Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
@@ -74,12 +77,24 @@ Route::prefix('admin')->name('admin.')->group(function () {
             $crud('permissions', PermissionController::class, 'permissions');
 
             $crud('products', ProductController::class, 'products');
+            Route::post('attributes/inline-store', [AttributeController::class, 'inlineStore'])->name('attributes.inline-store');
+            Route::get('attributes/json', [AttributeController::class, 'listJson'])->name('attributes.json');
+            Route::post('attributes/{attribute}/toggle-status', [AttributeController::class, 'toggleStatus'])->name('attributes.toggle-status');
+            $crud('attributes', AttributeController::class, 'attributes');
+            Route::post('brands/{brand}/toggle-status', [BrandController::class, 'toggleStatus'])->name('brands.toggle-status');
             $crud('brands', BrandController::class, 'brands');
+            Route::post('product-categories/bulk-action', [ProductCategoryController::class, 'bulkAction'])->name('product-categories.bulk-action');
+            Route::post('product-categories/{product_category}/toggle-status', [ProductCategoryController::class, 'toggleStatus'])->name('product-categories.toggle-status');
             $crud('product-categories', ProductCategoryController::class, 'product-categories');
             $crud('tax-classes', TaxClassController::class, 'tax-classes');
             $crud('tax-rates', TaxRateController::class, 'tax-rates');
             $crud('shipping-zones', ShippingZoneController::class, 'shipping-zones');
             $crud('shipping-methods', ShippingMethodController::class, 'shipping-methods');
+            Route::get('shipping-carriers', [\App\Http\Controllers\Admin\ShippingCarrierController::class, 'index'])->name('shipping-carriers.index');
+            Route::post('shipping-carriers/{carrier}/test', [\App\Http\Controllers\Admin\ShippingCarrierController::class, 'testConnection'])->name('shipping-carriers.test');
+            Route::put('shipping-carriers/{carrier}', [\App\Http\Controllers\Admin\ShippingCarrierController::class, 'update'])->name('shipping-carriers.update');
+            Route::get('shipping-orders', [\App\Http\Controllers\Admin\ShippingOrderController::class, 'index'])->name('shipping-orders.index');
+            Route::get('shipping-orders/{orderShipping}/track', [\App\Http\Controllers\Admin\ShippingOrderController::class, 'track'])->name('shipping-orders.track');
             $crud('inventories', InventoryController::class, 'inventories');
             Route::post('inventory-records/{inventory_record}/process', [InventoryRecordController::class, 'process'])->name('inventory-records.process');
             $crud('inventory-records', InventoryRecordController::class, 'inventory-records');
@@ -108,6 +123,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
             $crud('refunds', RefundController::class, 'refunds');
 
             $crud('posts', PostController::class, 'posts');
+            Route::post('post-categories/{post_category}/toggle-status', [PostCategoryController::class, 'toggleStatus'])->name('post-categories.toggle-status');
             $crud('post-categories', PostCategoryController::class, 'post-categories');
             $crud('comments', CommentController::class, 'comments');
             $crud('pages', PageController::class, 'pages');
@@ -118,9 +134,11 @@ Route::prefix('admin')->name('admin.')->group(function () {
             $crud('webhook-logs', WebhookLogController::class, 'webhook-logs');
             $crud('department-audit-logs', DepartmentAuditLogController::class, 'department-audit-logs');
             $crud('financial-proposals', DepartmentFinancialProposalController::class, 'financial-proposals');
+            Route::post('financial-proposals/{id}/quick-status', [DepartmentFinancialProposalController::class, 'quickStatus'])->name('financial-proposals.quick-status');
             $crud('payrolls', DepartmentPayrollController::class, 'payrolls');
             $crud('purchase-orders', DepartmentPurchaseOrderController::class, 'purchase-orders');
             $crud('incidents', DepartmentIncidentController::class, 'incidents');
+            Route::post('incidents/{id}/quick-status', [DepartmentIncidentController::class, 'quickStatus'])->name('incidents.quick-status');
             $crud('customer-reviews', DepartmentCustomerReviewController::class, 'customer-reviews');
             $crud('employee-contracts', DepartmentEmployeeContractController::class, 'employee-contracts');
 
@@ -131,6 +149,7 @@ Route::prefix('admin')->name('admin.')->group(function () {
             });
             Route::post('language-lines/sync', [LanguageLineController::class, 'syncFromFiles'])->name('language-lines.sync');
             $crud('language-lines', LanguageLineController::class, 'language-lines');
+            Route::post('upload-media', [MediaController::class, 'upload'])->name('media.upload');
             $crud('media', MediaController::class, 'media');
 
             Route::post('settings/update-group', [SettingController::class, 'updateGroup'])->name('settings.update-group');
@@ -141,11 +160,9 @@ Route::prefix('admin')->name('admin.')->group(function () {
             });
             Route::resource('mail-logs', MailLogController::class)->only(['index', 'show'])->names('mail-logs');
 
-            $crud('departments', DepartmentController::class, 'departments');
-            Route::post('departments/{department}/agents', [DepartmentAgentController::class, 'store'])->name('departments.agents.store');
-            Route::delete('departments/{department}/agents/{agent}', [DepartmentAgentController::class, 'destroy'])->name('departments.agents.destroy');
+            Route::post('departments/{department}/agents', [DepartmentAgentController::class, 'storeForDepartment'])->name('departments.agents.store');
+            Route::delete('departments/{department}/agents/{agent}', [DepartmentAgentController::class, 'destroyForDepartment'])->name('departments.agents.destroy');
             Route::post('departments/{department}/agents/{agent}/regenerate', [DepartmentAgentController::class, 'regenerateTokens'])->name('departments.agents.regenerate');
-            Route::resource('department-audit-logs', DepartmentAuditLogController::class)->only(['index', 'show'])->names('department-audit-logs');
         });
     });
 });

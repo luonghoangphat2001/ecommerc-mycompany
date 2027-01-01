@@ -20,13 +20,22 @@ class ProductService implements ProductServiceInterface
     protected $productRepository;
 
     /**
+     * @var CheckoutSettings
+     */
+    protected $checkoutSettings;
+
+    /**
      * ProductService constructor.
      *
      * @param ProductRepositoryInterface $productRepository
+     * @param CheckoutSettings $checkoutSettings
      */
-    public function __construct(ProductRepositoryInterface $productRepository)
-    {
+    public function __construct(
+        ProductRepositoryInterface $productRepository,
+        CheckoutSettings $checkoutSettings
+    ) {
         $this->productRepository = $productRepository;
+        $this->checkoutSettings = $checkoutSettings;
     }
 
     /**
@@ -75,7 +84,7 @@ class ProductService implements ProductServiceInterface
      */
     public function calculateDisplayPrice(Product $product): int
     {
-        $settings = app(CheckoutSettings::class);
+        $settings = $this->checkoutSettings;
         $price = $product->price;
 
         if ($settings->prices_include_tax) {
@@ -89,8 +98,16 @@ class ProductService implements ProductServiceInterface
     /**
      * @inheritDoc
      */
-    public function paginate(int $perPage = 15, array $columns = ['*'], array $relations = []): LengthAwarePaginator
+    public function paginate(int $perPage = 15, array $columns = ['*'], array $relations = [], array $filters = []): LengthAwarePaginator
     {
+        if (!empty($filters) && method_exists($this->productRepository, 'paginateFiltered')) {
+            return $this->productRepository->paginateFiltered($perPage, $columns, $relations, $filters);
+        }
+
+        if (method_exists($this->productRepository, 'paginateFiltered')) {
+            return $this->productRepository->paginateFiltered($perPage, $columns, $relations, []);
+        }
+
         return $this->productRepository->paginate($perPage, $columns, $relations);
     }
 

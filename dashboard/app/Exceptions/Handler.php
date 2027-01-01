@@ -75,8 +75,10 @@ class Handler extends ExceptionHandler
         } elseif ($e instanceof \Symfony\Component\HttpKernel\Exception\NotFoundHttpException) {
             $response['message'] = 'Route not found';
             $code = 404;
+        } elseif ($e instanceof \Symfony\Component\HttpKernel\Exception\HttpException && $code === 403) {
+            $response['message'] = $e->getMessage() ?: 'Forbidden';
         } else {
-            $response['message'] = $e->getMessage() ?: 'Server Error';
+            $response['message'] = 'Server Error';
             if (config('app.debug')) {
                 $response['data'] = [
                     'exception' => get_class($e),

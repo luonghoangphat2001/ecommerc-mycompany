@@ -17,3 +17,5 @@ yarn-error.log
 .agent
 docs
 /.playwright-cli
+/output
+/tasks

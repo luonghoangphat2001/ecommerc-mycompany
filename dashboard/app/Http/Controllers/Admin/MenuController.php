@@ -2,17 +2,27 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Ecommerce\Menu\Contracts\MenuServiceInterface;
 use App\Http\Controllers\Admin\Crud\BaseCrudController;
+use App\Http\Controllers\Admin\Traits\HasAdminSelectOptions;
+use App\Http\Requests\Admin\MenuRequest;
 use App\Models\Menu;
-use Illuminate\Database\Eloquent\Builder;
-use Illuminate\Database\Eloquent\Model;
+use App\Models\MenuItem;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Schema;
-use Illuminate\Support\Facades\Cache;
+use Illuminate\Support\Str;
+use Illuminate\View\View;
 
 class MenuController extends BaseCrudController
 {
+    use HasAdminSelectOptions;
+
+    public function __construct(private readonly MenuServiceInterface $menuService)
+    {
+        parent::__construct();
+    }
+
     protected function modelClass(): string
     {
         return Menu::class;
@@ -33,11 +43,6 @@ class MenuController extends BaseCrudController
         return array_values(array_filter(['name', 'handle', 'slug'], fn (string $column) => Schema::hasColumn('menus', $column)));
     }
 
-    protected function indexQuery(Builder $query, \Illuminate\Http\Request $request): Builder
-    {
-        return $query->withCount('items');
-    }
-
     protected function fields(): array
     {
         $fields = [
@@ -52,38 +57,118 @@ class MenuController extends BaseCrudController
             $fields['slug'] = ['label' => 'Slug', 'rules' => ['required', 'string', 'max:255']];
         }
 
-        $fields['items_count'] = [
-            'label' => 'Menu Items',
-            'tableOnly' => true,
-            'hideOnForm' => true,
-            'hideOnImport' => true,
-            'hideOnExport' => true,
-        ];
-
         return $fields;
     }
 
-    protected function headerActions(): array
+    public function index(Request $request): View
     {
-        return [
-            [
-                'label' => 'Quản lý Menu Items',
-                'url' => route('admin.menu-items.index'),
-                'class' => 'btn-secondary',
-            ],
-        ];
+        $menus = Menu::withCount('items')->orderBy('id')->get();
+
+        $activeMenuId = $request->query('menu_id');
+        $activeMenu = null;
+
+        if ($activeMenuId) {
+            $activeMenu = $menus->firstWhere('id', (int) $activeMenuId);
+        }
+
+        if (! $activeMenu && $menus->isNotEmpty()) {
+            $activeMenu = $menus->first();
+        }
+
+        $menuItems = collect();
+        $flatItems = collect();
+
+        if ($activeMenu) {
+            $orderCol = Schema::hasColumn('menu_items', 'order')
+                ? 'order'
+                : (Schema::hasColumn('menu_items', 'order_column') ? 'order_column' : 'id');
+
+            $allItems = MenuItem::where('menu_id', $activeMenu->id)->orderBy($orderCol)->get();
+            $flatItems = $allItems;
+            $menuItems = $this->buildItemTree($allItems, null);
+        }
+
+        $pages = $this->pageRecords();
+        $categories = $this->productCategoryRecords();
+
+        return view('admin.menus.index', [
+            'title' => __($this->title()),
+            'menus' => $menus,
+            'activeMenu' => $activeMenu,
+            'menuItems' => $menuItems,
+            'flatItems' => $flatItems,
+            'pages' => $pages,
+            'categories' => $categories,
+            'routePrefix' => $this->routePrefix(),
+        ]);
     }
 
-    protected function afterSave(Model $record, Request $request): void
+    public function show(int $id): View
     {
-        Cache::forget('all_menus');
+        request()->merge(['menu_id' => $id]);
+
+        return $this->index(request());
+    }
+
+    public function store(Request $request): RedirectResponse
+    {
+        $data = $this->normalizeMenuData(app(MenuRequest::class)->validated());
+
+        $menu = $this->menuService->createMenu($data);
+        $this->flushStorefrontCaches();
+
+        return redirect()->route('admin.menus.index', ['menu_id' => $menu->id])
+            ->with('status', __('admin.messages.created'));
+    }
+
+    public function update(Request $request, int $id): RedirectResponse
+    {
+        $data = $this->normalizeMenuData(app(MenuRequest::class)->validated());
+
+        $menu = $this->menuService->updateMenu($id, $data);
+        $this->flushStorefrontCaches();
+
+        return redirect()->route('admin.menus.index', ['menu_id' => $menu->id])
+            ->with('status', __('admin.messages.updated'));
     }
 
     public function destroy(int $id): RedirectResponse
     {
-        $response = parent::destroy($id);
-        Cache::forget('all_menus');
+        $this->menuService->deleteMenu($id);
+        $this->flushStorefrontCaches();
 
-        return $response;
+        return redirect()->route('admin.menus.index')
+            ->with('status', __('admin.messages.deleted'));
+    }
+
+    protected function buildItemTree($items, $parentId = null)
+    {
+        $branch = collect();
+        foreach ($items as $item) {
+            if ($item->parent_id == $parentId) {
+                $children = $this->buildItemTree($items, $item->id);
+                $item->setRelation('children', $children);
+                $branch->push($item);
+            }
+        }
+
+        return $branch;
+    }
+
+    private function normalizeMenuData(array $data): array
+    {
+        $data['handle'] = $data['handle'] ?? Str::slug($data['name']);
+
+        if (Schema::hasColumn('menus', 'slug')) {
+            $data['slug'] = $data['slug'] ?? $data['handle'];
+        } else {
+            unset($data['slug']);
+        }
+
+        if (! Schema::hasColumn('menus', 'handle')) {
+            unset($data['handle']);
+        }
+
+        return $data;
     }
 }

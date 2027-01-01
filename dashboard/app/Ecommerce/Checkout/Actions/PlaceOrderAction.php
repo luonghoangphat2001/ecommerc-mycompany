@@ -2,23 +2,38 @@
 
 namespace App\Ecommerce\Checkout\Actions;
 
-use App\Ecommerce\Order\Contracts\OrderRepositoryInterface;
-use App\Ecommerce\Product\Contracts\ProductRepositoryInterface;
+use App\Ecommerce\Address\Contracts\AddressBookServiceInterface;
+use App\Ecommerce\Address\DTOs\Address\AddressDTO;
+use App\Ecommerce\Audit\Contracts\FinancialAuditServiceInterface;
 use App\Ecommerce\Checkout\DTOs\CheckoutRequestDTO;
 use App\Ecommerce\Checkout\DTOs\CheckoutResultDTO;
-use App\Ecommerce\Order\DTOs\Order\OrderDataDTO;
-use App\Ecommerce\Order\Events\OrderCreated;
 use App\Ecommerce\Checkout\Services\CheckoutCalculatorService;
-use App\Traits\HandleTransactions;
-use Illuminate\Support\Str;
-use Illuminate\Support\Facades\Log;
-use App\Ecommerce\Address\DTOs\Address\AddressDTO;
-use App\Models\Order;
-use App\Settings\LoyaltySettings;
-use App\Ecommerce\Loyalty\Services\LoyaltyService;
-use App\Ecommerce\Inventory\Actions\DeductStockAction;
+use App\Ecommerce\Coupon\Contracts\CouponServiceInterface;
 use App\Ecommerce\Inventory\Actions\CheckStockAction;
+use App\Ecommerce\Inventory\Actions\DeductOrderItemStockAction;
+use App\Ecommerce\Loyalty\Services\LoyaltyService;
+use App\Ecommerce\Order\Contracts\OrderRepositoryInterface;
+use App\Ecommerce\Order\DTOs\Order\OrderDataDTO;
+use App\Ecommerce\Order\Enums\OrderStatus;
+use App\Ecommerce\Order\Events\OrderCreated;
+use App\Ecommerce\Product\Contracts\ProductRepositoryInterface;
+use App\Ecommerce\Product\Contracts\TaxServiceInterface;
+use App\Ecommerce\Settings\Contracts\FeaturePolicyServiceInterface;
+use App\Ecommerce\Shipping\Contracts\ShippingServiceInterface;
+use App\Enums\AddressType;
+use App\Exceptions\CouponValidationException;
+use App\Models\Inventory;
+use App\Models\Order;
+use App\Models\OrderCoupon;
+use App\Models\OrderItem;
+use App\Models\Product;
+use App\Models\ProductVariant;
+use App\Services\Logging\ModuleLogger;
 use App\Settings\InventorySettings;
+use App\Settings\LoyaltySettings;
+use App\Traits\HandleTransactions;
+use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
 
 class PlaceOrderAction
@@ -31,19 +46,34 @@ class PlaceOrderAction
         protected CheckoutCalculatorService $calculator,
         protected LoyaltyService $loyaltyService,
         protected LoyaltySettings $loyaltySettings,
-        protected DeductStockAction $deductStockAction,
+        protected DeductOrderItemStockAction $deductOrderItemStockAction,
         protected CheckStockAction $checkStockAction,
-        protected InventorySettings $inventorySettings
+        protected InventorySettings $inventorySettings,
+        protected TaxServiceInterface $taxService,
+        protected CouponServiceInterface $couponService,
+        protected AddressBookServiceInterface $addressBookService,
+        protected ShippingServiceInterface $shippingService,
+        protected FinancialAuditServiceInterface $financialAuditService,
+        protected FeaturePolicyServiceInterface $featurePolicy,
     ) {}
 
     /**
      * Handle the place order action.
-     *
-     * @param OrderDataDTO $dto
-     * @return Order
      */
     public function execute(OrderDataDTO $dto): Order
     {
+        if (! $this->featurePolicy->isEcommerceEnabled()) {
+            $this->throwOrderValidation('Cửa hàng hiện đang tạm dừng nhận đơn hàng mới.');
+        }
+
+        if ($this->featurePolicy->isCatalogMode()) {
+            $this->throwOrderValidation('Hệ thống đang ở chế độ xem danh mục (Catalog Mode), không thể đặt hàng.');
+        }
+
+        if ($dto->paymentMethod && ! $this->featurePolicy->isPaymentMethodEnabled($dto->paymentMethod)) {
+            $this->throwOrderValidation("Phương thức thanh toán [{$dto->paymentMethod}] hiện không được hỗ trợ.");
+        }
+
         return $this->useTransaction(function () use ($dto) {
             // 1. Prepare items with validation
             $itemsForCalc = $this->prepareItems($dto);
@@ -60,14 +90,17 @@ class PlaceOrderAction
             // 4. Apply promotions
             $this->applyCoupon($dto, $order, $calcResult, $itemsForCalc);
             $this->applyLoyaltyRedemption($dto, $order, $calcResult);
-            $this->recordLoyaltyAccrual($dto, $order, $calcResult);
+            $this->recordLoyaltyAccrual($dto, $order, $calcResult, $itemsForCalc);
 
             // 5. Create order items and manage inventory
             $this->createProductOrderItems($order, $itemsForCalc);
-            $this->createFeeOrderItems($order, $dto, $calcResult);
+            $this->saveOrderTaxes($order, $calcResult);
 
             // 6. Create addresses
             $this->createOrderAddresses($order, $dto);
+
+            // 6.5. Create shipping snapshot
+            $this->createOrderShipping($order, $dto, $calcResult);
 
             // 7. Finalize order
             return $this->finalizeOrder($order, $dto);
@@ -80,30 +113,91 @@ class PlaceOrderAction
     private function prepareItems(OrderDataDTO $dto): array
     {
         $itemsForCalc = [];
-
         foreach ($dto->items as $item) {
-            $product = $this->productRepository->find($item['product_id']);
-            if (!$product) {
+            $product = $this->productRepository->findForCheckout((int) $item['product_id']);
+            if (! $product) {
                 continue;
             }
 
-            $this->validateProductPrice($item, $product);
-            $this->validateProductStock($product, $item['qty']);
+            $variantId = $item['variant_id'] ?? null;
+            $qty = max(1, (int) $item['qty']);
+            $variant = null;
 
-            $effectivePrice = $product->effective_price;
+            if ($product->isVariable()) {
+                if (! $variantId) {
+                    $this->throwOrderValidation("Vui lòng chọn phiên bản cho sản phẩm {$product->name}.");
+                }
+
+                $variant = $product->variants->firstWhere('id', $variantId)
+                    ?: $this->productRepository->findVariantForProduct($variantId, $product->id);
+                if (! $variant || $variant->product_id != $product->id || ! $variant->is_active) {
+                    $this->throwOrderValidation('Phiên bản sản phẩm đã chọn không hợp lệ hoặc đã ngừng bán.');
+                }
+
+                $this->validateSubmittedPrice($item, $variant, 'variant', 'variant_id');
+                $this->validateVariantStock($variant, $qty);
+
+                $pricing = $this->resolvePricing($product, $variant);
+                $taxClassId = $this->resolveTaxClassId($product, $variant);
+                $taxBreakdown = null;
+            } elseif ($product->isCombo()) {
+                if (! $this->featurePolicy->isComboEnabled()) {
+                    $this->throwOrderValidation("Sản phẩm combo {$product->name} hiện đang tạm ngừng hỗ trợ.");
+                }
+
+                $this->validateSubmittedPrice($item, $product, 'combo', 'product_id');
+                $this->validateComboStock($product, $qty);
+
+                $pricing = $this->resolvePricing($product);
+                $taxClassId = $this->resolveTaxClassId($product);
+
+                $taxCalc = $this->taxService->calculateProductTax($product, null, $pricing['effective_price'] * $qty, $dto->shippingAddress['country'] ?? 'VN', $dto->shippingAddress['state'] ?? null);
+                $taxBreakdown = null;
+                if (! empty($taxCalc['breakdown']) && count($taxCalc['breakdown']) > 1) {
+                    $taxBreakdown = collect($taxCalc['breakdown'])->map(function ($b) {
+                        $cProduct = $this->productRepository->find((int) $b['product_id']);
+                        $cVariant = $b['variant_id']
+                            ? $this->productRepository->findVariantForProduct((int) $b['variant_id'], (int) $b['product_id'], false)
+                            : null;
+
+                        return [
+                            'name' => $b['name'],
+                            'tax_class_id' => $cVariant?->tax_class_id ?? $cProduct?->tax_class_id,
+                            'allocated_amount' => $b['allocated_amount'],
+                        ];
+                    })->toArray();
+                }
+            } else {
+                $this->validateSubmittedPrice($item, $product, 'product', 'product_id');
+                $this->validateProductStock($product, $qty);
+
+                $pricing = $this->resolvePricing($product);
+                $taxClassId = $this->resolveTaxClassId($product);
+                $taxBreakdown = null;
+            }
+
+            $effectivePrice = $pricing['effective_price'];
+            $originalPrice = $pricing['original_price'];
+            $salePrice = $pricing['sale_price'];
+
             $discountAmount = 0;
-            if ($product->is_on_sale) {
-                $discountAmount = ($product->price - $effectivePrice) * $item['qty'];
+            if ($originalPrice > $effectivePrice) {
+                $discountAmount = ($originalPrice - $effectivePrice) * $qty;
             }
 
             $itemsForCalc[] = [
                 'product_id' => $product->id,
-                'qty' => $item['qty'],
+                'variant_id' => $variantId,
+                'name' => $product->name,
+                'sku' => $variant?->sku ?? $product->sku,
+                'variant_attributes' => $variant?->attributes,
+                'qty' => $qty,
                 'unit_price' => $effectivePrice,
-                'total' => $effectivePrice * $item['qty'],
-                'tax_class_id' => $product->apply_tax ? $product->tax_class_id : null,
-                'original_price' => $product->price,
-                'sale_price' => $product->is_on_sale ? $product->sale_price : null,
+                'total' => $effectivePrice * $qty,
+                'tax_class_id' => $taxClassId,
+                'tax_breakdown' => $taxBreakdown,
+                'original_price' => $originalPrice,
+                'sale_price' => $salePrice,
                 'discount_amount' => $discountAmount,
             ];
         }
@@ -111,37 +205,93 @@ class PlaceOrderAction
         return $itemsForCalc;
     }
 
-    /**
-     * Validate product price integrity.
-     */
-    private function validateProductPrice(array $item, $product): void
+    private function resolveTaxClassId(Product $product, ?ProductVariant $variant = null): ?int
     {
-        if (isset($item['price']) && (float)$item['price'] !== (float)$product->effective_price) {
-            \App\Services\Logging\ModuleLogger::order()->warning('price_mismatch', "Price mismatch for product #{$product->id}: Client sent {$item['price']}, DB has {$product->effective_price}", ['product_id' => $product->id, 'client_price' => $item['price'], 'db_price' => $product->effective_price]);
-            throw ValidationException::withMessages([
-                'order' => [__('messages.price_mismatch')],
-            ]);
+        return $variant?->tax_class_id ?? ($product->apply_tax ? $product->tax_class_id : null);
+    }
+
+    private function resolvePricing(Product $product, ?ProductVariant $variant = null): array
+    {
+        $source = $variant ?? $product;
+
+        return [
+            'effective_price' => (int) $source->effective_price,
+            'original_price' => (int) $source->price,
+            'sale_price' => $source->is_on_sale ? (int) $source->sale_price : null,
+        ];
+    }
+
+    private function validateSubmittedPrice(array $item, Product | ProductVariant $model, string $entity, string $idKey): void
+    {
+        if (! isset($item['price']) || (float) $item['price'] === (float) $model->effective_price) {
+            return;
+        }
+
+        ModuleLogger::order()->warning(
+            'price_mismatch',
+            "Price mismatch for {$entity} #{$model->id}: Client sent {$item['price']}, DB has {$model->effective_price}",
+            [$idKey => $model->id, 'client_price' => $item['price'], 'db_price' => $model->effective_price]
+        );
+
+        $this->throwOrderValidation(__('messages.price_mismatch'));
+    }
+
+    private function validateVariantStock(ProductVariant $variant, int $qty): void
+    {
+        if (! $this->inventoryTrackingEnabled()) {
+            return;
+        }
+
+        if ($variant->available_stock < $qty) {
+            $this->throwInsufficientStock();
+        }
+    }
+
+    private function validateComboStock(Product $product, int $qty): void
+    {
+        if (! $this->inventoryTrackingEnabled()) {
+            return;
+        }
+
+        $comboStock = $product->calculateComboStock();
+        if ($comboStock < $qty) {
+            $this->throwInsufficientStock();
         }
     }
 
     /**
      * Validate product stock availability.
      */
-    private function validateProductStock($product, int $qty): void
+    private function validateProductStock(Product $product, int $qty): void
     {
+        if (! $this->inventoryTrackingEnabled()) {
+            return;
+        }
+
         if ($this->inventorySettings->multi_warehouse_enabled) {
-            if (!$this->checkStockAction->execute($product->sku, $qty)) {
-                throw ValidationException::withMessages([
-                    'order' => [__('messages.insufficient_stock')],
-                ]);
+            if (! $this->checkStockAction->execute($product->sku, $qty)) {
+                $this->throwInsufficientStock();
             }
         } else {
             if ($product->available_stock < $qty) {
-                throw ValidationException::withMessages([
-                    'order' => [__('messages.insufficient_stock')],
-                ]);
+                $this->throwInsufficientStock();
             }
         }
+    }
+
+    private function inventoryTrackingEnabled(): bool
+    {
+        return $this->featurePolicy->isInventoryTrackingEnabled();
+    }
+
+    private function throwInsufficientStock(): never
+    {
+        $this->throwOrderValidation(__('messages.insufficient_stock'));
+    }
+
+    private function throwOrderValidation(string $message): never
+    {
+        throw ValidationException::withMessages(['order' => [$message]]);
     }
 
     /**
@@ -179,10 +329,9 @@ class PlaceOrderAction
     {
         // Allow up to 2 units (e.g. 2 VND) difference for rounding issues
         if (abs($calcResult->total - $dto->grandTotal) > 2) {
-            \App\Services\Logging\ModuleLogger::order()->warning('total_mismatch', "Total mismatch for customer: Client sent {$dto->grandTotal}, Backend calculated {$calcResult->total}", ['client_total' => $dto->grandTotal, 'backend_total' => $calcResult->total]);
-            throw ValidationException::withMessages([
-                'order' => ['Tổng tiền không khớp, vui lòng tải lại trang và thử lại.'],
-            ]);
+            ModuleLogger::order()->warning('total_mismatch', "Total mismatch for customer: Client sent {$dto->grandTotal}, Backend calculated {$calcResult->total}", ['client_total' => $dto->grandTotal, 'backend_total' => $calcResult->total]);
+
+            $this->throwOrderValidation('Tổng tiền không khớp, vui lòng tải lại trang và thử lại.');
         }
     }
 
@@ -195,11 +344,15 @@ class PlaceOrderAction
             'user_id' => $dto->customerId,
             'number' => 'ORD-' . strtoupper(Str::random(10)),
             'subtotal' => $calcResult->subtotal,
+            'discount_total' => $calcResult->discountTotal,
+            'loyalty_discount_total' => $calcResult->loyaltyDiscountTotal,
+            'shipping_total' => $calcResult->shippingTotal,
+            'redeemed_points' => 0,
             'tax_amount' => $calcResult->taxTotal,
             'total' => $calcResult->total,
             'currency' => $calcResult->currency,
             'exchange_rate' => $calcResult->exchangeRate,
-            'status' => 'pending',
+            'status' => OrderStatus::Pending->value,
         ]);
     }
 
@@ -208,29 +361,25 @@ class PlaceOrderAction
      */
     private function applyCoupon(OrderDataDTO $dto, Order $order, CheckoutResultDTO $calcResult, array $itemsForCalc): void
     {
-        if (!$dto->couponCode || $calcResult->discountTotal <= 0) {
+        if (! $dto->couponCode || $calcResult->discountTotal <= 0) {
             return;
         }
 
-        $couponService = app(\App\Ecommerce\Coupon\Contracts\CouponServiceInterface::class);
-
         try {
-            $couponService->applyCoupon(
+            $this->couponService->applyCoupon(
                 $dto->couponCode,
                 $itemsForCalc,
-                (float)$calcResult->subtotal,
+                (float) $calcResult->subtotal,
                 $dto->customerId
             );
 
-            \App\Models\OrderCoupon::create([
+            OrderCoupon::create([
                 'order_id' => $order->id,
                 'coupon_code' => $dto->couponCode,
                 'discount_amount' => $calcResult->discountTotal,
             ]);
-        } catch (\App\Exceptions\CouponValidationException $e) {
-            throw ValidationException::withMessages([
-                'order' => [$e->getMessage()],
-            ]);
+        } catch (CouponValidationException $e) {
+            $this->throwOrderValidation($e->getMessage());
         }
     }
 
@@ -239,37 +388,98 @@ class PlaceOrderAction
      */
     private function applyLoyaltyRedemption(OrderDataDTO $dto, Order $order, CheckoutResultDTO $calcResult): void
     {
-        if (!$this->loyaltySettings->enabled || $calcResult->loyaltyDiscountTotal <= 0 || !$dto->customerId) {
+        if (! $this->loyaltySettings->enabled || $calcResult->loyaltyDiscountTotal <= 0 || ! $dto->customerId) {
             return;
         }
 
-        $redeemedPoints = (int) ($calcResult->loyaltyDiscountTotal / $this->loyaltySettings->point_conversion_rate);
+        $conversionRate = $this->loyaltySettings->conversionRate();
+        $redeemedPoints = (int) ceil($calcResult->loyaltyDiscountTotal / $conversionRate);
 
         $this->loyaltyService->adjustPoints(
             $dto->customerId,
             -$redeemedPoints,
             "Redeemed for Order #{$order->id}"
         );
-        
-        $order->metas()->createMany([
-            ['key' => 'redeemed_points', 'value' => (string)$redeemedPoints],
-            ['key' => 'loyalty_discount', 'value' => (string)$calcResult->loyaltyDiscountTotal],
-        ]);
+
+        $order->update(['redeemed_points' => $redeemedPoints]);
     }
 
     /**
      * Record loyalty point accrual.
      */
-    private function recordLoyaltyAccrual(OrderDataDTO $dto, Order $order, CheckoutResultDTO $calcResult): void
+    private function recordLoyaltyAccrual(OrderDataDTO $dto, Order $order, CheckoutResultDTO $calcResult, array $itemsForCalc = []): void
     {
-        if (!$this->loyaltySettings->enabled || !$dto->customerId || $calcResult->total <= 0) {
+        if (! $this->loyaltySettings->enabled || ! $dto->customerId || $calcResult->total <= 0) {
             return;
         }
 
-        $earnedPoints = (int) (($calcResult->subtotal - $calcResult->discountTotal - $calcResult->loyaltyDiscountTotal) * $this->loyaltySettings->points_per_currency);
+        $earnedPoints = 0;
+        $eligibleAmount = 0;
+
+        $productIds = collect($itemsForCalc)->pluck('product_id')->filter()->unique()->all();
+        $products = ! empty($productIds)
+            ? $this->productRepository->findByIds($productIds, ['categories'])->keyBy('id')
+            : collect();
+
+        $excludedProductIds = array_map('intval', $this->loyaltySettings->excluded_product_ids ?? []);
+        $excludedCategoryIds = array_map('intval', $this->loyaltySettings->excluded_category_ids ?? []);
+        $excludeSaleItems = (bool) ($this->loyaltySettings->exclude_sale_items ?? false);
+
+        foreach ($itemsForCalc as $item) {
+            $productId = $item['product_id'] ?? null;
+            $product = $products->get($productId);
+
+            if (! $product) {
+                continue;
+            }
+
+            // Check if product is explicitly excluded from points
+            if ($product->is_loyalty_earnable === false) {
+                continue;
+            }
+
+            // Check global excluded products
+            if (in_array((int) $productId, $excludedProductIds, true)) {
+                continue;
+            }
+
+            // Check global excluded categories
+            if (! empty($excludedCategoryIds)) {
+                $categoryIds = $product->categories->pluck('id')->all();
+                if (! empty(array_intersect($categoryIds, $excludedCategoryIds))) {
+                    continue;
+                }
+            }
+
+            // Check if sale items are excluded
+            if ($excludeSaleItems && $product->is_on_sale) {
+                continue;
+            }
+
+            $qty = (int) ($item['qty'] ?? 1);
+
+            // If product has custom fixed bonus reward points
+            if ($product->loyalty_points_reward && $product->loyalty_points_reward > 0) {
+                $earnedPoints += (int) ($product->loyalty_points_reward * $qty);
+            } else {
+                $itemTotal = (float) ($item['total'] ?? (($item['unit_price'] ?? 0) * $qty));
+                $eligibleAmount += $itemTotal;
+            }
+        }
+
+        // Calculate points from eligible spending amount
+        $spendingRate = $this->loyaltySettings->spendingRate();
+        if ($spendingRate > 0) {
+            $earnedPoints += (int) floor($eligibleAmount / $spendingRate);
+        } else {
+            // Fallback to legacy points_per_currency
+            $multiplier = (float) ($this->loyaltySettings->points_per_currency ?? 1);
+            $earnedPoints += (int) round($eligibleAmount * $multiplier);
+        }
 
         if ($earnedPoints > 0) {
             $this->loyaltyService->awardPoints($dto->customerId, $order->id, $earnedPoints);
+            $order->update(['earned_points' => $earnedPoints]);
         }
     }
 
@@ -279,144 +489,39 @@ class PlaceOrderAction
     private function createProductOrderItems(Order $order, array $itemsForCalc): void
     {
         foreach ($itemsForCalc as $item) {
-            $itemMetadata = $this->deductInventoryAndBuildMetadata($item);
-
-            $order->items()->create([
-                'type' => 'product',
+            /** @var OrderItem $orderItem */
+            $orderItem = $order->items()->create([
                 'shop_product_id' => $item['product_id'],
+                'variant_id' => $item['variant_id'] ?? null,
+                'name' => $item['name'],
+                'sku' => $item['sku'],
+                'variant_attributes' => $item['variant_attributes'],
                 'qty' => $item['qty'],
                 'unit_price' => $item['unit_price'],
                 'original_price' => $item['original_price'] ?? $item['unit_price'],
                 'sale_price' => $item['sale_price'] ?? null,
                 'discount_amount' => $item['discount_amount'] ?? 0,
                 'total' => $item['total'],
-                'metadata' => $itemMetadata,
+                'metadata' => [],
+            ]);
+
+            $orderItem->update([
+                'metadata' => $this->deductOrderItemStockAction->execute($orderItem),
             ]);
         }
     }
 
     /**
-     * Deduct inventory and build item metadata.
+     * Save calculated tax rows in the order tax table.
      */
-    private function deductInventoryAndBuildMetadata(array $item): array
+    private function saveOrderTaxes(Order $order, CheckoutResultDTO $calcResult): void
     {
-        $itemMetadata = [];
-        $product = $this->productRepository->find($item['product_id']);
-
-        if (!$product) {
-            return $itemMetadata;
-        }
-
-        $imageUrl = $this->extractProductImage($product);
-        if ($imageUrl) {
-            $itemMetadata['image_url'] = $imageUrl;
-        }
-
-        if ($this->inventorySettings->multi_warehouse_enabled) {
-            $inventory = $this->findAndDeductFromInventory($product, $item['qty']);
-            if ($inventory) {
-                $itemMetadata['inventory_id'] = $inventory->id;
-                $itemMetadata['inventory_name'] = $inventory->name;
-            } else {
-                $product->decrement('qty', $item['qty']);
-                $product->decrement('total_stock', $item['qty']);
-                $itemMetadata['inventory_id'] = null;
-                $itemMetadata['inventory_name'] = 'Default Stock';
-            }
-        } else {
-            $product->decrement('qty', $item['qty']);
-            $product->decrement('total_stock', $item['qty']);
-            $itemMetadata['inventory_id'] = null;
-            $itemMetadata['inventory_name'] = 'Default Stock';
-        }
-
-        return $itemMetadata;
-    }
-
-    /**
-     * Extract product image for snapshot.
-     */
-    private function extractProductImage($product): ?string
-    {
-        $imageUrl = null;
-        
-        if (!$product->relationLoaded('featuredImage')) {
-            $product->load('featuredImage');
-        }
-        if ($product->featuredImage) {
-            $imageUrl = $product->featuredImage->url;
-        }
-        
-        if (!$imageUrl) {
-            if (!$product->relationLoaded('media')) {
-                $product->load('media');
-            }
-            $imageUrl = $product->getFirstMediaUrl('images');
-        }
-        
-        if (!$imageUrl && $product->product_images) {
-            $mediaId = is_array($product->product_images) ? ($product->product_images[0] ?? null) : (int)$product->product_images;
-            if ($mediaId) {
-                $media = \Awcodes\Curator\Models\Media::find($mediaId);
-                if ($media) {
-                    $imageUrl = $media->url;
-                } else {
-                    $spatieMedia = \Spatie\MediaLibrary\MediaCollections\Models\Media::find($mediaId);
-                    if ($spatieMedia) {
-                        $imageUrl = $spatieMedia->getUrl();
-                    }
-                }
-            }
-        }
-        
-        return $imageUrl ?: null;
-    }
-
-    /**
-     * Find inventory with stock and deduct from it.
-     */
-    private function findAndDeductFromInventory($product, int $qty): ?\App\Models\Inventory
-    {
-        if (!$product->inventories) {
-            return null;
-        }
-
-        $inventory = $product->inventories()
-            ->where('is_active', true)
-            ->wherePivot('stock_quantity', '>=', $qty)
-            ->orderByDesc('shop_product_inventory_stocks.stock_quantity')
-            ->first();
-
-        if ($inventory) {
-            $this->deductStockAction->execute($product->id, $inventory->id, $qty);
-            return $inventory;
-        }
-
-        return null;
-    }
-
-    /**
-     * Create fee order items (shipping, tax, etc.).
-     */
-    private function createFeeOrderItems(Order $order, OrderDataDTO $dto, CheckoutResultDTO $calcResult): void
-    {
-        if ($calcResult->shippingTotal > 0) {
-            $order->items()->create([
-                'type' => 'shipping',
-                'name' => 'Giao hàng: ' . $dto->shippingMethod,
-                'qty' => 1,
-                'unit_price' => $calcResult->shippingTotal,
-                'total' => $calcResult->shippingTotal,
-            ]);
-        }
-
         foreach ($calcResult->appliedTaxes as $tax) {
-            $order->items()->create([
-                'type' => 'tax',
+            $order->taxes()->create([
                 'name' => $tax['name'],
-                'qty' => 1,
-                'unit_price' => $tax['amount'],
-                'total' => $tax['amount'],
+                'amount' => (int) $tax['amount'],
+                'is_shipping' => false,
+                'metadata' => ['rate' => $tax['rate'] ?? null],
             ]);
         }
     }
@@ -426,55 +531,88 @@ class PlaceOrderAction
      */
     private function createOrderAddresses(Order $order, OrderDataDTO $dto): void
     {
-        $shippingData = [
-            'type' => 'shipping',
-            'first_name' => $dto->shippingAddress['first_name'] ?? '',
-            'last_name' => $dto->shippingAddress['last_name'] ?? '',
-            'phone' => $dto->shippingAddress['phone'] ?? '',
-            'email' => $dto->shippingAddress['email'] ?? '',
-            'country_code' => $dto->shippingAddress['country'] ?? 'VN',
-            'state_id' => $dto->shippingAddress['state'] ?? null,
-            'city_id' => $dto->shippingAddress['city'] ?? null,
-            'ward_id' => $dto->shippingAddress['region'] ?? null,
-            'address_detail' => trim(($dto->shippingAddress['street'] ?? '') . (isset($dto->shippingAddress['address_line_2']) && $dto->shippingAddress['address_line_2'] ? ', ' . $dto->shippingAddress['address_line_2'] : '')),
-        ];
-
-        $billingData = [
-            'type' => 'billing',
-            'first_name' => $dto->billingAddress['first_name'] ?? '',
-            'last_name' => $dto->billingAddress['last_name'] ?? '',
-            'phone' => $dto->billingAddress['phone'] ?? '',
-            'email' => $dto->billingAddress['email'] ?? '',
-            'country_code' => $dto->billingAddress['country'] ?? 'VN',
-            'state_id' => $dto->billingAddress['state'] ?? null,
-            'city_id' => $dto->billingAddress['city'] ?? null,
-            'ward_id' => $dto->billingAddress['region'] ?? null,
-            'address_detail' => trim(($dto->billingAddress['street'] ?? '') . (isset($dto->billingAddress['address_line_2']) && $dto->billingAddress['address_line_2'] ? ', ' . $dto->billingAddress['address_line_2'] : '')),
-        ];
+        $shippingData = $this->buildAddressPayload($dto->shippingAddress, AddressType::Shipping->value);
+        $billingData = $this->buildAddressPayload($dto->billingAddress, AddressType::Billing->value);
 
         $order->shippingAddress()->create($shippingData);
         $order->billingAddress()->create($billingData);
 
         // Auto save to user's address book if authenticated
         if ($order->user_id) {
-            $addressBookService = app(\App\Ecommerce\Address\Contracts\AddressBookServiceInterface::class);
-            $userAddresses = $addressBookService->listAddresses($order->user_id);
-            
-            $checkExists = function($data, $type) use ($userAddresses) {
-                return $userAddresses->contains(function($addr) use ($data, $type) {
-                    return $addr->type === $type 
+            $userAddresses = $this->addressBookService->listAddresses($order->user_id);
+
+            $checkExists = function ($data, $type) use ($userAddresses) {
+                return $userAddresses->contains(function ($addr) use ($data, $type) {
+                    return $addr->type === $type
                         && $addr->phone === $data['phone']
                         && $addr->address_detail === $data['address_detail'];
                 });
             };
 
-            if (!$checkExists($shippingData, 'shipping')) {
-                $addressBookService->addAddress($order->user_id, $shippingData);
+            if (! $checkExists($shippingData, AddressType::Shipping->value)) {
+                $this->addressBookService->addAddress($order->user_id, $shippingData);
             }
-            if (!empty($dto->billingAddress) && !$checkExists($billingData, 'billing')) {
-                $addressBookService->addAddress($order->user_id, $billingData);
+            if (! empty($dto->billingAddress) && ! $checkExists($billingData, AddressType::Billing->value)) {
+                $this->addressBookService->addAddress($order->user_id, $billingData);
             }
         }
+    }
+
+    private function buildAddressPayload(array $address, string $type): array
+    {
+        return [
+            'type' => $type,
+            'first_name' => $address['first_name'] ?? '',
+            'last_name' => $address['last_name'] ?? '',
+            'phone' => $address['phone'] ?? '',
+            'email' => $address['email'] ?? '',
+            'country_code' => $address['country'] ?? 'VN',
+            'state_id' => $address['state'] ?? null,
+            'city_id' => $address['city'] ?? null,
+            'ward_id' => $address['region'] ?? null,
+            'address_detail' => trim(($address['street'] ?? '') . (! empty($address['address_line_2']) ? ', ' . $address['address_line_2'] : '')),
+        ];
+    }
+
+    /**
+     * Create order shipping record and snapshot.
+     */
+    private function createOrderShipping(Order $order, OrderDataDTO $dto, CheckoutResultDTO $calcResult): void
+    {
+        if (! $this->featurePolicy->isShippingEnabled()) {
+            return;
+        }
+
+        $shippingMethodModel = $this->shippingService->resolveMethod($dto->shippingMethod);
+
+        $zone = $this->shippingService->resolveMatchingZone(
+            $dto->shippingAddress['country'] ?? 'VN',
+            $dto->shippingAddress['state'] ?? null
+        );
+
+        $trackingNumber = 'TRK-' . date('Ymd') . '-' . strtoupper(substr(uniqid(), -6));
+
+        $order->shipping()->create([
+            'shop_shipping_method_id' => $shippingMethodModel?->id,
+            'method' => $shippingMethodModel?->name ?? (string) $dto->shippingMethod,
+            'amount' => $calcResult->shippingTotal,
+            'tracking_number' => $trackingNumber,
+            'metadata' => [
+                'carrier' => $shippingMethodModel?->settings['carrier'] ?? 'standard',
+                'zone_id' => $zone?->id,
+                'zone_name' => $zone?->name,
+                'zone_code' => $zone?->code,
+                'estimated_days' => $shippingMethodModel?->settings['estimated_days'] ?? 3,
+                'status' => 'pending',
+                'status_text' => 'Chờ xử lý và giao cho đơn vị vận chuyển',
+                'destination' => [
+                    'country' => $dto->shippingAddress['country'] ?? 'VN',
+                    'state' => $dto->shippingAddress['state'] ?? null,
+                    'city' => $dto->shippingAddress['city'] ?? null,
+                    'street' => $dto->shippingAddress['street'] ?? null,
+                ],
+            ],
+        ]);
     }
 
     /**
@@ -485,10 +623,7 @@ class PlaceOrderAction
         $order->load('shippingAddress', 'billingAddress');
 
         if ($dto->notes) {
-            $order->metas()->create([
-                'key' => 'customer_notes',
-                'value' => $dto->notes
-            ]);
+            $order->update(['customer_notes' => $dto->notes]);
         }
 
         event(new OrderCreated($order));
@@ -496,6 +631,18 @@ class PlaceOrderAction
         activity('order')
             ->performedOn($order)
             ->log('Order placed successfully via API');
+
+        try {
+            $this->financialAuditService->logOrderFinalized($order, [
+                'subtotal' => $order->subtotal,
+                'shipping_total' => $order->shipping_total,
+                'tax_total' => $order->tax_total,
+                'discount_total' => $order->discount_total,
+                'total' => $order->total,
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
 
         return $order;
     }

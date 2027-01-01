@@ -2,9 +2,10 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Http\Controllers\Api\BaseApiController;
-use App\Ecommerce\Address\Services\Contracts\AddressServiceInterface;
 use App\Ecommerce\Address\Contracts\AddressBookServiceInterface;
+use App\Ecommerce\Address\Services\Contracts\AddressServiceInterface;
+use App\Http\Requests\API\AddressRequest;
+use App\Http\Resources\Api\AddressResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use OpenApi\Attributes as OAT;
@@ -17,6 +18,7 @@ use App\Swagger\Attributes\ApiDelete;
 class AddressController extends BaseApiController
 {
     protected AddressServiceInterface $addressService;
+
     protected AddressBookServiceInterface $addressBookService;
 
     public function __construct(
@@ -30,27 +32,26 @@ class AddressController extends BaseApiController
     #[ApiGet(
         path: '/addresses/countries',
         summary: 'List of Countries',
-        tags: 'Storefront - Address',
+        tags: 'Address',
         requiresAuth: false,
         responseData: [
             new OAT\Property(property: 'code', type: 'string', example: 'VN'),
             new OAT\Property(property: 'name', type: 'string', example: 'Vietnam')
         ]
     )]
+
+
     public function countries(): JsonResponse
     {
         $countries = $this->addressService->getCountries();
-        
-        return response()->json([
-            'success' => true,
-            'data' => $countries
-        ]);
+
+        return $this->ok($countries);
     }
 
     #[ApiGet(
         path: '/addresses/countries/{countryCode}/states',
         summary: 'List of States by Country',
-        tags: 'Storefront - Address',
+        tags: 'Address',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'countryCode', in: 'path', required: true, schema: new OAT\Schema(type: 'string', example: 'VN'), description: 'Country code')
@@ -60,20 +61,19 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'name', type: 'string', example: 'Hồ Chí Minh')
         ]
     )]
+
+
     public function states(string $countryCode): JsonResponse
     {
         $states = $this->addressService->getStates($countryCode);
-        
-        return response()->json([
-            'success' => true,
-            'data' => $states
-        ]);
+
+        return $this->ok($states);
     }
 
     #[ApiGet(
         path: '/addresses/countries/{countryCode}/states/{stateId}/regions',
         summary: 'List of Regions by State',
-        tags: 'Storefront - Address',
+        tags: 'Address',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'countryCode', in: 'path', required: true, schema: new OAT\Schema(type: 'string', example: 'VN'), description: 'Country code'),
@@ -84,20 +84,19 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'name', type: 'string', example: 'Quận 1')
         ]
     )]
+
+
     public function regions(string $countryCode, string $stateId): JsonResponse
     {
         $regions = $this->addressService->getRegions($countryCode, $stateId);
-        
-        return response()->json([
-            'success' => true,
-            'data' => $regions
-        ]);
+
+        return $this->ok($regions);
     }
 
     #[ApiGet(
         path: '/addresses/countries/{countryCode}/states/{stateId}/regions/{regionId}/sub-regions',
         summary: 'List of Sub-Regions by Region',
-        tags: 'Storefront - Address',
+        tags: 'Address',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'countryCode', in: 'path', required: true, schema: new OAT\Schema(type: 'string', example: 'VN'), description: 'Country code'),
@@ -109,20 +108,19 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'name', type: 'string', example: 'Phường Bến Nghé')
         ]
     )]
+
+
     public function subRegions(string $countryCode, string $stateId, string $regionId): JsonResponse
     {
         $subRegions = $this->addressService->getSubRegions($countryCode, $stateId, $regionId);
-        
-        return response()->json([
-            'success' => true,
-            'data' => $subRegions
-        ]);
+
+        return $this->ok($subRegions);
     }
 
     #[ApiGet(
         path: '/user-addresses',
         summary: 'List of User Addresses',
-        tags: 'Storefront - User Address',
+        tags: 'User Address',
         responseData: [
             new OAT\Property(property: 'id', type: 'integer', example: 1),
             new OAT\Property(property: 'first_name', type: 'string', example: 'Nguyen'),
@@ -133,21 +131,20 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'country', type: 'string', example: 'VN')
         ]
     )]
+
+
     public function index(Request $request): JsonResponse
     {
         $user = $request->user();
         $addresses = $this->addressBookService->listAddresses($user->id);
-        
-        return response()->json([
-            'success' => true,
-            'data' => $addresses
-        ]);
+
+        return $this->ok(AddressResource::collection($addresses));
     }
 
     #[ApiPost(
         path: '/user-addresses',
         summary: 'Add New Address',
-        tags: 'Storefront - User Address',
+        tags: 'User Address',
         requestBody: new OAT\RequestBody(
             required: true,
             content: new OAT\JsonContent(
@@ -178,37 +175,25 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'country', type: 'string', example: 'VN')
         ]
     )]
-    public function store(Request $request): JsonResponse
+
+
+    public function store(AddressRequest $request): JsonResponse
     {
         $user = $request->user();
-        $validated = $request->validate([
-            'first_name' => 'required|string',
-            'last_name' => 'required|string',
-            'company' => 'nullable|string',
-            'phone' => 'required|string',
-            'email' => 'nullable|email',
-            'type' => 'nullable|string|in:shipping,billing',
-            'country_code' => 'required|string|max:2',
-            'state_id' => 'nullable|string',
-            'city_id' => 'nullable|string',
-            'ward_id' => 'nullable|string',
-            'street' => 'required|string',
-            'zip' => 'nullable|string',
-        ]);
+        $validated = $request->validated();
 
         $address = $this->addressBookService->addAddress($user->id, $validated);
 
-        return response()->json([
-            'success' => true,
-            'message' => __('messages.address_created') ?? 'Address saved successfully',
-            'data' => $address
-        ]);
+        return $this->created(
+            new AddressResource($address),
+            __('messages.address_created') ?? 'Address saved successfully'
+        );
     }
 
     #[ApiUpdate(
         path: '/user-addresses/{address}',
         summary: 'Update Address',
-        tags: 'Storefront - User Address',
+        tags: 'User Address',
         requestBody: new OAT\RequestBody(
             required: true,
             content: new OAT\JsonContent(
@@ -238,43 +223,29 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'country', type: 'string', example: 'VN')
         ]
     )]
-    public function update(Request $request, $addressId): JsonResponse
+
+
+    public function update(AddressRequest $request, $addressId): JsonResponse
     {
         $user = $request->user();
-        $validated = $request->validate([
-            'first_name' => 'sometimes|string',
-            'last_name' => 'sometimes|string',
-            'company' => 'nullable|string',
-            'phone' => 'sometimes|string',
-            'email' => 'nullable|email',
-            'type' => 'nullable|string|in:shipping,billing',
-            'country_code' => 'sometimes|string|max:2',
-            'state_id' => 'nullable|string',
-            'city_id' => 'nullable|string',
-            'ward_id' => 'nullable|string',
-            'street' => 'sometimes|string',
-            'zip' => 'nullable|string',
-        ]);
+        $validated = $request->validated();
 
         try {
             $address = $this->addressBookService->updateAddress($user->id, (int) $addressId, $validated);
-            return response()->json([
-                'success' => true,
-                'message' => __('messages.address_updated') ?? 'Address updated successfully',
-                'data' => $address
-            ]);
+
+            return $this->ok(
+                new AddressResource($address),
+                __('messages.address_updated') ?? 'Address updated successfully'
+            );
         } catch (\Exception $e) {
-            return response()->json([
-                'success' => false,
-                'message' => $e->getMessage()
-            ], 400);
+            return $this->exceptionError($e);
         }
     }
 
     #[ApiDelete(
         path: '/user-addresses/{address}',
         summary: 'Delete Address',
-        tags: 'Storefront - User Address',
+        tags: 'User Address',
         parameters: [
             new OAT\Parameter(name: 'address', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Address ID')
         ],
@@ -282,21 +253,20 @@ class AddressController extends BaseApiController
             new OAT\Property(property: 'deleted', type: 'boolean', example: true)
         ]
     )]
+
+
     public function destroy(Request $request, $addressId): JsonResponse
     {
         $user = $request->user();
         $deleted = $this->addressBookService->deleteAddress($user->id, (int) $addressId);
 
-        if (!$deleted) {
-            return response()->json([
-                'success' => false,
-                'message' => __('messages.address_delete_failed') ?? 'Address deletion failed'
-            ], 400);
+        if (! $deleted) {
+            return $this->badRequest(__('messages.address_delete_failed') ?? 'Address deletion failed');
         }
 
-        return response()->json([
-            'success' => true,
-            'message' => __('messages.address_deleted') ?? 'Address removed successfully'
-        ]);
+        return $this->ok(
+            ['deleted' => true],
+            __('messages.address_deleted') ?? 'Address removed successfully'
+        );
     }
 }

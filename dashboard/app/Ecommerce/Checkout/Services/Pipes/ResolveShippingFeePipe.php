@@ -2,22 +2,24 @@
 
 namespace App\Ecommerce\Checkout\Services\Pipes;
 
-use App\Ecommerce\Checkout\DTOs\CheckoutResultDTO;
 use App\Ecommerce\Checkout\DTOs\CheckoutRequestDTO;
-use App\Ecommerce\Shipping\Services\ShippingManager;
-use App\Models\ShippingMethod;
-use Illuminate\Support\Facades\DB;
+use App\Ecommerce\Checkout\DTOs\CheckoutResultDTO;
+use App\Ecommerce\Settings\Contracts\FeaturePolicyServiceInterface;
+use App\Ecommerce\Shipping\Contracts\ShippingServiceInterface;
+use App\Ecommerce\Shipping\Services\PackageCalculator;
+use App\Services\Logging\ModuleLogger;
 use App\Settings\InventorySettings;
 use Closure;
+use Illuminate\Support\Facades\DB;
 
 class ResolveShippingFeePipe
 {
-    protected $shippingManager;
-
-    public function __construct(ShippingManager $shippingManager)
-    {
-        $this->shippingManager = $shippingManager;
-    }
+    public function __construct(
+        protected ShippingServiceInterface $shippingService,
+        protected PackageCalculator $packageCalculator,
+        protected InventorySettings $inventorySettings,
+        protected FeaturePolicyServiceInterface $featurePolicy
+    ) {}
 
     public function handle(array $passable, Closure $next)
     {
@@ -26,47 +28,77 @@ class ResolveShippingFeePipe
         /** @var CheckoutResultDTO $result */
         $result = $passable['result'];
 
-        if (!$request->shippingMethod || !$request->shippingAddress) {
+        if (! $this->featurePolicy->isShippingEnabled() || ! $request->shippingAddress) {
+            $result->shippingTotal = 0;
+
             return $next($passable);
         }
 
-        try {
-            /** @var ShippingMethod $method */
-            $method = ShippingMethod::query()->find($request->shippingMethod);
+        $method = null;
 
-            if (!$method || !$method->is_enabled) {
+        try {
+            $destArray = $request->shippingAddress->toArray();
+            $country = $destArray['country_code'] ?? $destArray['country'] ?? 'VN';
+            $state = $destArray['state_id'] ?? $destArray['state'] ?? null;
+            $ward = $destArray['ward_id'] ?? $destArray['ward'] ?? null;
+            $postcode = $destArray['postal_code'] ?? $destArray['zip'] ?? null;
+
+            // 1. Resolve matching zone for customer destination
+            $zone = $this->shippingService->resolveMatchingZone($country, $state, $postcode, $ward);
+
+            $method = $this->shippingService->resolveCheckoutMethod($zone, $request->shippingMethod);
+
+            if (! $method || ! $method->is_enabled) {
                 return $next($passable);
             }
 
-            $driver = $this->shippingManager->driver($method->type);
+            // 2. Calculate package weight and dimensions
+            $package = $this->packageCalculator->calculatePackage($request->items ?? []);
 
+            // 3. Count participating inventories if split shipping is enabled
             $totalPackages = 1;
+            if ($this->inventorySettings->split_shipping_enabled) {
+                $productIds = collect($request->items)->pluck('product_id')->filter()->toArray();
+                if (! empty($productIds)) {
+                    $inventoriesCount = DB::table('shop_product_inventory_stocks')
+                        ->whereIn('shop_product_id', $productIds)
+                        ->where('stock_quantity', '>', 0)
+                        ->distinct()
+                        ->pluck('warehouse_id')
+                        ->count();
 
-            // 1. Split shipping logic: count participating inventories if enabled
-            if (app(InventorySettings::class)->split_shipping_enabled) {
-                $productIds = collect($request->items)->pluck('product_id')->toArray();
-                $inventoriesCount = DB::table('shop_product_inventory_stocks')
-                    ->whereIn('shop_product_id', $productIds)
-                    ->where('stock_quantity', '>', 0)
-                    ->distinct()
-                    ->pluck('warehouse_id')
-                    ->count();
-
-                $totalPackages = max(1, $inventoriesCount);
+                    $totalPackages = max(1, $inventoriesCount);
+                }
             }
 
-            $shippingCost = $driver->calculateFee(
+            // 4. Calculate fee using centralized shipping service
+            $destination = array_merge($destArray, [
+                'country' => $country,
+                'state' => $state,
+                'ward' => $ward,
+                'postcode' => $postcode,
+                'subtotal' => $result->subtotal,
+            ]);
+
+            $shippingCost = $this->shippingService->calculateMethodFee(
+                $method,
+                $destination,
                 $result->subtotal,
-                $request->shippingAddress->toArray(),
-                array_merge($method->settings ?? [], ['currency' => $request->currency])
+                $package
             );
 
-            $finalShippingTotal = (int) ($shippingCost * $totalPackages);
-
-            $result->shippingTotal = $finalShippingTotal;
-            $result->total += $finalShippingTotal;
+            if ($shippingCost !== null && $shippingCost >= 0) {
+                $finalShippingTotal = (int) ($shippingCost * $totalPackages);
+                $result->shippingTotal = $finalShippingTotal;
+                $result->total += $finalShippingTotal;
+            }
         } catch (\Exception $e) {
-            // Log or handle error
+            ModuleLogger::shipping()->warning(
+                'shipping_fee_calculation_failed',
+                'Shipping fee calculation failed; continuing with the current checkout total.',
+                ['shipping_method_id' => $method->id ?? null]
+            );
+            report($e);
         }
 
         return $next($passable);

@@ -11,10 +11,10 @@ return new class extends Migration
         // Brands
         Schema::create('shop_brands', function (Blueprint $table) {
             $table->id();
-            $table->string('name');
+            $table->json('name');
             $table->string('slug')->unique();
             $table->string('website')->nullable();
-            $table->longText('description')->nullable();
+            $table->json('description')->nullable();
             $table->unsignedBigInteger('sort')->default(0);
             $table->boolean('is_visible')->default(false);
             $table->string('seo_title')->nullable();
@@ -26,10 +26,10 @@ return new class extends Migration
         // Shop Categories
         Schema::create('shop_categories', function (Blueprint $table) {
             $table->id();
-            $table->string('name');
+            $table->json('name');
             $table->string('slug')->unique();
             $table->foreignId('parent_id')->nullable()->constrained('shop_categories')->cascadeOnDelete();
-            $table->longText('description')->nullable();
+            $table->json('description')->nullable();
             $table->unsignedBigInteger('sort')->default(0);
             $table->boolean('is_visible')->default(false);
             $table->string('seo_title', 60)->nullable();
@@ -81,6 +81,8 @@ return new class extends Migration
             $table->text('content')->nullable();
             $table->boolean('is_visible')->default(true);
             $table->timestamps();
+
+            $table->index(['commentable_type', 'commentable_id', 'is_visible', 'created_at'], 'comments_commentable_visible_created_idx');
         });
 
         // Tax Classes
@@ -110,8 +112,10 @@ return new class extends Migration
         Schema::create('shop_shipping_zones', function (Blueprint $table) {
             $table->id();
             $table->string('name');
+            $table->string('code')->nullable();
             $table->json('locations')->nullable();
             $table->integer('sort')->default(0);
+            $table->boolean('is_active')->default(true);
             $table->timestamps();
         });
 

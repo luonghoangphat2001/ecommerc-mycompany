@@ -1,0 +1,183 @@
+name: Deploy ECM
+
+on:
+  push:
+    branches:
+      - dashboarh
+  workflow_dispatch:
+
+concurrency:
+  group: ecm-production
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up PHP
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo_mysql
+          coverage: none
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Validate Dashboard PHP
+        working-directory: dashboard
+        run: |
+          composer validate --no-check-publish
+          composer install --prefer-dist --no-interaction
+          find app config database routes -type f -name '*.php' -print0 \
+            | xargs -0 -n1 php -l
+
+      - name: Build Dashboard Assets
+        working-directory: dashboard
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Website SPA
+        working-directory: website
+        env:
+          CI: 'false'
+          REACT_APP_API_URL: /api/v1
+        run: |
+          npm ci --legacy-peer-deps
+          npm run build
+
+      - name: Package Artifacts
+        run: |
+          mkdir -p .artifacts
+          tar -C dashboard/public -czf .artifacts/dashboard-build.tar.gz build
+          tar -C website/build -czf .artifacts/website-build.tar.gz .
+
+      - name: Ensure incoming directory on server
+        uses: appleboy/ssh-action@v1.0.3
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          passphrase: ${{ secrets.SSH_PASSPHRASE }}
+          script: |
+            mkdir -p /srv/ecm/incoming
+
+      - name: Upload built artifacts
+        uses: appleboy/scp-action@v0.1.7
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          passphrase: ${{ secrets.SSH_PASSPHRASE }}
+          source: ".artifacts/*.tar.gz"
+          target: "/srv/ecm/incoming"
+          strip_components: 1
+
+      - name: Deploy ECM on dan_ai
+        uses: appleboy/ssh-action@v1.0.3
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DEPLOY_SHA: ${{ github.sha }}
+        with:
+          host: ${{ secrets.SSH_HOST }}
+          port: ${{ secrets.SSH_PORT || 22 }}
+          username: ${{ secrets.SSH_USER }}
+          key: ${{ secrets.SSH_PRIVATE_KEY }}
+          passphrase: ${{ secrets.SSH_PASSPHRASE }}
+          envs: GITHUB_TOKEN,DEPLOY_SHA
+          script: |
+            set -euo pipefail
+
+            REPO_URL="https://github.com/${{ github.repository }}.git"
+            BASE_DIR="/srv/ecm"
+            SOURCE_DIR="$BASE_DIR/source"
+            DASHBOARD_DIR="$BASE_DIR/dashboard"
+            WEBSITE_RELEASES="$BASE_DIR/releases/website"
+            RELEASE_DIR="$WEBSITE_RELEASES/${DEPLOY_SHA:0:12}-$(date +%s)"
+            B64_TOKEN=$(echo -n "x-access-token:$GITHUB_TOKEN" | base64 | tr -d '\n')
+
+            mkdir -p "$BASE_DIR" "$DASHBOARD_DIR" "$WEBSITE_RELEASES" "$BASE_DIR/incoming" "$BASE_DIR/secrets"
+
+            if [ ! -d "$SOURCE_DIR/.git" ]; then
+              git init "$SOURCE_DIR"
+            fi
+
+            cd "$SOURCE_DIR"
+            git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $B64_TOKEN"
+            git fetch "$REPO_URL" dashboarh
+            git checkout -B dashboarh FETCH_HEAD
+            git config --local --unset http.https://github.com/.extraheader || true
+
+            # Sync dashboard source without overwriting runtime storage, .env, or root vendor
+            tar -C "$SOURCE_DIR/dashboard" \
+              --exclude='./.env' \
+              --exclude='./vendor' \
+              --exclude='./node_modules' \
+              --exclude='./storage/app/public' \
+              --exclude='./storage/framework' \
+              --exclude='./storage/logs' \
+              --exclude='./public/build' \
+              -cf - . | tar -C "$DASHBOARD_DIR" -xf -
+
+            rm -rf "$DASHBOARD_DIR/public/build"
+            mkdir -p "$DASHBOARD_DIR/public"
+            tar -xzf "$BASE_DIR/incoming/dashboard-build.tar.gz" -C "$DASHBOARD_DIR/public"
+
+            # Deploy website SPA atomically
+            mkdir -p "$RELEASE_DIR"
+            tar -xzf "$BASE_DIR/incoming/website-build.tar.gz" -C "$RELEASE_DIR"
+            ln -sfn "$RELEASE_DIR" "$BASE_DIR/website.tmp"
+            mv -Tf "$BASE_DIR/website.tmp" "$BASE_DIR/website"
+
+            # Keep last 3 website releases
+            ls -1dt "$WEBSITE_RELEASES"/* 2>/dev/null | tail -n +4 | xargs -r rm -rf
+
+            # Clean incoming archives
+            rm -f "$BASE_DIR/incoming/dashboard-build.tar.gz" "$BASE_DIR/incoming/website-build.tar.gz"
+
+            # Update compose file and start/rebuild container if Dockerfile changed
+            cp "$SOURCE_DIR/.deploy/docker-compose.ecm.yml" "$BASE_DIR/compose.yml"
+            cd "$BASE_DIR"
+
+            DOCKERFILE_HASH=$(sha256sum "$DASHBOARD_DIR/Dockerfile" "$DASHBOARD_DIR/docker/apache.conf" "$DASHBOARD_DIR/docker/php.ini" "$DASHBOARD_DIR/docker/docker-entrypoint.sh" | sha256sum | awk '{print $1}')
+            PREV_HASH=$(cat "$BASE_DIR/.dockerfile.sha256" 2>/dev/null || true)
+
+            if ! docker image inspect ecm-dashboard:active >/dev/null 2>&1 || [ "$DOCKERFILE_HASH" != "$PREV_HASH" ]; then
+              docker compose -f compose.yml build dashboard
+              echo "$DOCKERFILE_HASH" > "$BASE_DIR/.dockerfile.sha256"
+              docker builder prune -f >/dev/null 2>&1 || true
+            fi
+
+            docker compose -f compose.yml up -d --no-build
+
+            # Wait for dashboard container entrypoint to finish before running Laravel deploy tasks
+            docker exec ecm-dashboard sh -c '
+              set -e
+              i=0
+              while [ "$i" -lt 60 ] && ! pidof apache2 >/dev/null 2>&1; do
+                sleep 1
+                i=$((i + 1))
+              done
+              mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
+              chmod -R ug+rwX storage bootstrap/cache
+              composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+              [ -f storage/oauth-private.key ] || php artisan passport:keys --force
+              php artisan migrate --force
+              php artisan storage:link --force || true
+              php artisan config:clear
+              php artisan config:cache
+              php artisan route:cache
+              php artisan view:cache
+            '
+
+            # Verify local health
+            curl -fsS -o /dev/null -w "Dashboard login HTTP %{http_code}\n" http://127.0.0.1:8009/dashboard/login
+            echo "ECM deployed at $(date)"

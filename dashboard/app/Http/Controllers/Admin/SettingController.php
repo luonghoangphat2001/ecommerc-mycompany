@@ -2,31 +2,29 @@
 
 namespace App\Http\Controllers\Admin;
 
+use App\Ecommerce\Settings\Contracts\FeaturePolicyServiceInterface;
+use App\Ecommerce\Settings\Services\AdminSettingGroupService;
 use App\Http\Controllers\Admin\Crud\BaseCrudController;
-use App\Settings\ApiSettings;
-use App\Settings\AdvancedSettings;
-use App\Settings\CouponSettings;
-use App\Settings\CustomSettings;
-use App\Settings\DBSettings;
-use App\Settings\EmailSettings;
-use App\Settings\FooterSettings;
-use App\Settings\GeneralSettings;
-use App\Settings\InventorySettings;
-use App\Settings\LoyaltySettings;
-use App\Settings\MailSettings;
-use App\Settings\MaintenanceSettings;
-use App\Settings\MarketingSettings;
-use App\Settings\ProductSettings;
-use App\Settings\WebhookSettings;
+use App\Http\Controllers\Admin\Traits\HasAdminSelectOptions;
 use App\Models\Setting;
+use App\Support\Infrastructure;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
-use Illuminate\Support\Facades\Cache;
+use Spatie\Permission\Models\Role;
 
 class SettingController extends BaseCrudController
 {
+    use HasAdminSelectOptions;
+
+    public function __construct(
+        private readonly FeaturePolicyServiceInterface $featurePolicy,
+        private readonly AdminSettingGroupService $settingGroups,
+    ) {
+        parent::__construct();
+    }
+
     protected function modelClass(): string
     {
         return Setting::class;
@@ -50,11 +48,9 @@ class SettingController extends BaseCrudController
     public function index(Request $request): View
     {
         $schema = $this->settingsSchema();
-        
-        $ecommerceSettings = app(\App\Settings\DBSettings::class); 
-        // Note: ecommerce settings are actually stored via Setting model, let's fetch it via query to be safe
-        $shippingEnabled = \App\Models\Setting::where('group', 'ecommerce')->where('name', 'shipping_enabled')->value('payload');
-        if (isset($shippingEnabled) && !(bool) $shippingEnabled) {
+
+        $policy = $this->featurePolicy;
+        if (! $policy->isShippingEnabled()) {
             unset($schema['shipping']);
         }
 
@@ -68,7 +64,7 @@ class SettingController extends BaseCrudController
             'title' => __('admin.sidebar.settings'),
             'schema' => $schema,
             'activeTab' => $activeTab,
-            'values' => $this->settingValues(),
+            'values' => $this->settingGroups->values($schema),
         ]);
     }
 
@@ -79,46 +75,15 @@ class SettingController extends BaseCrudController
 
         abort_unless(isset($schema[$group]), 404);
 
-        $submitted = (array) $request->input('settings', []);
-        $settingsClass = $this->settingsClassForGroup($group);
+        $this->settingGroups->update($group, $schema[$group], (array) $request->input('settings', []), $request);
 
-        if ($settingsClass) {
-            $settings = app($settingsClass);
-
-            foreach ($schema[$group]['fields'] as $name => $field) {
-                $type = $field['type'] ?? 'text';
-
-                if ($type === 'password' && blank($submitted[$name] ?? null) && ! $request->hasFile("settings.$name")) {
-                    continue;
-                }
-
-                $currentValue = data_get($settings, $name);
-                $value = $this->normalizeSettingValue($submitted[$name] ?? null, $field, $request, $group, $name, $currentValue);
-
-                data_set($settings, $name, $value);
-            }
-
-            $settings->save();
-        } else {
-            foreach ($schema[$group]['fields'] as $name => $field) {
-                if (($field['type'] ?? 'text') === 'password' && blank($submitted[$name] ?? null)) {
-                    continue;
-                }
-
-                $value = $this->normalizeSettingValue($submitted[$name] ?? null, $field, $request, $group, $name);
-
-                Setting::updateOrCreate(
-                    ['group' => $group, 'name' => $name],
-                    ['payload' => $value, 'locked' => false]
-                );
-            }
-        }
-
-        $this->flushStorefrontCaches();
+        // Flush caches
+        $this->featurePolicy->flushCache();
+        Infrastructure::flushStorefrontCache();
 
         return redirect()
             ->route('admin.settings.index', ['tab' => $group])
-            ->with('status', 'Đã lưu nhóm setting ' . ($schema[$group]['label'] ?? $group));
+            ->with('status', __('admin.settings.saved_group', ['group' => __($schema[$group]['label'] ?? $group)]));
     }
 
     protected function fields(): array
@@ -154,69 +119,26 @@ class SettingController extends BaseCrudController
         ];
     }
 
-    private function settingValues(): array
-    {
-        $values = [];
-
-        foreach ($this->settingsSchema() as $group => $section) {
-            $settingsClass = $this->settingsClassForGroup($group);
-
-            if ($settingsClass) {
-                $settings = app($settingsClass);
-                $values[$group] = method_exists($settings, 'toArray') ? $settings->toArray() : get_object_vars($settings);
-                continue;
-            }
-
-            $values[$group] = Setting::query()
-                ->where('group', $group)
-                ->get(['name', 'payload'])
-                ->pluck('payload', 'name')
-                ->toArray();
-        }
-
-        return $values;
-    }
-
-    private function normalizeSettingValue(mixed $value, array $field, ?Request $request = null, ?string $group = null, ?string $name = null, mixed $currentValue = null): mixed
-    {
-        return match ($field['type'] ?? 'text') {
-            'image' => $this->storeUploadedSettingFile($request, $group, $name, $currentValue),
-            'boolean' => (bool) $value,
-            'number' => $value === null || $value === '' ? null : (int) $value,
-            'decimal' => $value === null || $value === '' ? null : (float) $value,
-            'json' => $this->decodeJsonSetting($value),
-            default => $value === '' ? null : $value,
-        };
-    }
-
-    private function storeUploadedSettingFile(?Request $request, ?string $group, ?string $name, mixed $currentValue = null): mixed
-    {
-        if (! $request || ! $group || ! $name) {
-            return $currentValue;
-        }
-
-        $file = $request->file("settings.$name");
-        if (! $file) {
-            return $currentValue;
-        }
-
-        return $file->storePublicly("settings/{$group}", 'public');
-    }
-
-    private function decodeJsonSetting(mixed $value): mixed
-    {
-        if (! is_string($value) || trim($value) === '') {
-            return [];
-        }
-
-        $decoded = json_decode($value, true);
-
-        return json_last_error() === JSON_ERROR_NONE ? $decoded : $value;
-    }
-
     private function settingsSchema(): array
     {
         return [
+            'general' => [
+                'label' => 'admin.sidebar.general_settings',
+                'description' => 'admin.settings.general_description',
+                'fields' => [
+                    'store_name' => ['label' => __('admin.settings.field_labels.store_name'), 'default' => 'My E-commerce Store'],
+                    'store_email' => ['label' => __('admin.settings.field_labels.store_email'), 'type' => 'email', 'default' => 'admin@example.com'],
+                    'store_phone' => ['label' => __('admin.settings.field_labels.store_phone'), 'default' => '0123456789'],
+                    'store_country' => ['label' => __('admin.settings.field_labels.store_country'), 'default' => 'VN'],
+                    'logo' => ['label' => __('admin.settings.field_labels.logo'), 'type' => 'image', 'default' => null],
+                    'favicon' => ['label' => __('admin.settings.field_labels.favicon'), 'type' => 'image', 'default' => null],
+                    'default_currency' => ['label' => __('admin.settings.field_labels.default_currency'), 'default' => 'VND'],
+                    'currency_position' => ['label' => __('admin.settings.field_labels.currency_position'), 'type' => 'select', 'default' => 'right_space', 'options' => ['left' => 'Left', 'right' => 'Right', 'left_space' => 'Left space', 'right_space' => 'Right space']],
+                    'decimal_places' => ['label' => __('admin.settings.field_labels.decimal_places'), 'type' => 'number', 'default' => 0],
+                    'weight_unit' => ['label' => __('admin.settings.field_labels.weight_unit'), 'default' => 'kg'],
+                    'dimension_unit' => ['label' => __('admin.settings.field_labels.dimension_unit'), 'default' => 'cm'],
+                ],
+            ],
             'settings' => [
                 'label' => 'admin.sidebar.storefront_settings',
                 'description' => 'admin.settings.storefront_description',
@@ -232,19 +154,11 @@ class SettingController extends BaseCrudController
                     'currency_symbol' => ['label' => __('admin.settings.field_labels.currency_symbol'), 'default' => 'đ'],
                     'new_user_role' => ['label' => __('admin.settings.field_labels.new_user_role'), 'default' => 'User'],
                     'send_welcome_email' => ['label' => __('admin.settings.field_labels.send_welcome_email'), 'type' => 'boolean', 'default' => false],
-                    'exchange_rates' => ['label' => __('admin.settings.field_labels.exchange_rates'), 'type' => 'json', 'default' => ['VND' => 1, 'USD' => 25000]],
+                    'exchange_rates' => ['label' => __('admin.settings.field_labels.exchange_rates'), 'type' => 'exchange_rates', 'default' => ['VND' => 1, 'USD' => 25000]],
                 ],
                 'management_actions' => [
                     ['label' => 'admin.sidebar.roles', 'route' => 'admin.roles.index'],
                     ['label' => 'admin.sidebar.permissions', 'route' => 'admin.permissions.index'],
-                ],
-            ],
-            'departments' => [
-                'label' => 'department.sidebar.title',
-                'description' => 'department.sidebar.departments_agents',
-                'fields' => [],
-                'management_actions' => [
-                    ['label' => 'department.sidebar.departments_agents', 'route' => 'admin.departments.index'],
                 ],
             ],
             'ecommerce' => [
@@ -265,23 +179,6 @@ class SettingController extends BaseCrudController
                     ['label' => 'admin.sidebar.rates', 'route' => 'admin.tax-rates.index', 'visible_when' => 'tax_enabled'],
                 ],
             ],
-            'general' => [
-                'label' => 'admin.sidebar.general_settings',
-                'description' => 'admin.settings.general_description',
-                'fields' => [
-                    'store_name' => ['label' => __('admin.settings.field_labels.store_name'), 'default' => 'My E-commerce Store'],
-                    'store_email' => ['label' => __('admin.settings.field_labels.store_email'), 'type' => 'email', 'default' => 'admin@example.com'],
-                    'store_phone' => ['label' => __('admin.settings.field_labels.store_phone'), 'default' => '0123456789'],
-                    'store_country' => ['label' => __('admin.settings.field_labels.store_country'), 'default' => 'VN'],
-                    'logo' => ['label' => __('admin.settings.field_labels.logo'), 'type' => 'image', 'default' => null],
-                    'favicon' => ['label' => __('admin.settings.field_labels.favicon'), 'type' => 'image', 'default' => null],
-                    'default_currency' => ['label' => __('admin.settings.field_labels.default_currency'), 'default' => 'VND'],
-                    'currency_position' => ['label' => __('admin.settings.field_labels.currency_position'), 'type' => 'select', 'default' => 'right_space', 'options' => ['left' => 'Left', 'right' => 'Right', 'left_space' => 'Left space', 'right_space' => 'Right space']],
-                    'decimal_places' => ['label' => __('admin.settings.field_labels.decimal_places'), 'type' => 'number', 'default' => 0],
-                    'weight_unit' => ['label' => __('admin.settings.field_labels.weight_unit'), 'default' => 'kg'],
-                    'dimension_unit' => ['label' => __('admin.settings.field_labels.dimension_unit'), 'default' => 'cm'],
-                ],
-            ],
             'products' => [
                 'label' => 'admin.sidebar.product_settings',
                 'description' => 'admin.settings.product_description',
@@ -299,7 +196,7 @@ class SettingController extends BaseCrudController
                     'enable_guest_checkout' => ['label' => __('admin.settings.field_labels.enable_guest_checkout'), 'type' => 'boolean', 'default' => true],
                     'tax_calculation_address' => ['label' => __('admin.settings.field_labels.tax_calculation_address'), 'type' => 'select', 'default' => 'shipping', 'options' => ['shipping' => 'Shipping', 'billing' => 'Billing', 'base' => 'Base']],
                     'prices_include_tax' => ['label' => __('admin.settings.field_labels.prices_include_tax'), 'type' => 'boolean', 'default' => false],
-                    'enabled_payment_gateways' => ['label' => __('admin.settings.field_labels.enabled_payment_gateways'), 'type' => 'json', 'default' => ['cod', 'bank_transfer']],
+                    'enabled_payment_gateways' => ['label' => __('admin.settings.field_labels.enabled_payment_gateways'), 'type' => 'payment_gateways', 'default' => ['cod', 'bank_transfer']],
                     'stripe_public_key' => ['label' => __('admin.settings.field_labels.stripe_public_key'), 'default' => null],
                     'stripe_secret_key' => ['label' => __('admin.settings.field_labels.stripe_secret_key'), 'type' => 'password', 'default' => null],
                     'paypal_mode' => ['label' => __('admin.settings.field_labels.paypal_mode'), 'type' => 'select', 'default' => 'sandbox', 'options' => ['sandbox' => 'Sandbox', 'live' => 'Live']],
@@ -320,15 +217,18 @@ class SettingController extends BaseCrudController
                 'label' => 'admin.sidebar.inventory_settings',
                 'description' => 'admin.settings.inventory_description',
                 'fields' => [
+                    'manage_stock' => ['label' => __('admin.settings.field_labels.manage_stock'), 'type' => 'boolean', 'default' => true],
+                    'low_stock_threshold' => ['label' => __('admin.settings.field_labels.low_stock_threshold'), 'type' => 'number', 'default' => 10],
+                    'notify_low_stock' => ['label' => __('admin.settings.field_labels.notify_low_stock'), 'type' => 'boolean', 'default' => true],
                     'multi_warehouse_enabled' => ['label' => __('admin.settings.field_labels.multi_warehouse_enabled'), 'type' => 'boolean', 'default' => false],
                     'split_shipping_enabled' => ['label' => __('admin.settings.field_labels.split_shipping_enabled'), 'type' => 'boolean', 'default' => false],
                     'warehouse_selection_strategy' => ['label' => __('admin.settings.field_labels.warehouse_selection_strategy'), 'type' => 'select', 'default' => 'stock_volume', 'options' => ['stock_volume' => 'Stock volume', 'proximity' => 'Proximity']],
                     'reservation_expiry_minutes' => ['label' => __('admin.settings.field_labels.reservation_expiry_minutes'), 'type' => 'number', 'default' => 15],
                 ],
                 'management_actions' => [
-                    ['label' => 'admin.settings.manage_inventories', 'route' => 'admin.inventories.index'],
-                    ['label' => 'admin.settings.manage_inventory_records', 'route' => 'admin.inventory-records.index'],
-                    ['label' => 'admin.settings.view_inventory_movements', 'route' => 'admin.inventory-movements.index'],
+                    ['label' => 'admin.settings.manage_inventories', 'route' => 'admin.inventories.index', 'visible_when' => 'manage_stock'],
+                    ['label' => 'admin.settings.manage_inventory_records', 'route' => 'admin.inventory-records.index', 'visible_when' => 'manage_stock'],
+                    ['label' => 'admin.settings.view_inventory_movements', 'route' => 'admin.inventory-movements.index', 'visible_when' => 'manage_stock'],
                 ],
             ],
             'marketing' => [
@@ -353,12 +253,74 @@ class SettingController extends BaseCrudController
                     ['label' => 'admin.coupon.label', 'route' => 'admin.coupons.index', 'visible_when' => 'enable_coupons'],
                 ],
             ],
+            'loyalty' => [
+                'label' => 'admin.sidebar.loyalty_settings',
+                'description' => 'admin.settings.loyalty_description',
+                'fields' => [
+                    'enabled' => ['label' => __('admin.settings.field_labels.loyalty_enabled'), 'type' => 'boolean', 'default' => false],
+                    'spending_amount_per_point' => [
+                        'label' => __('admin.settings.field_labels.spending_amount_per_point'),
+                        'type' => 'number',
+                        'default' => 10000,
+                        'hint' => 'Số tiền chi tiêu (VNĐ) để tích lũy 1 điểm thưởng (VD: 10.000 VNĐ = 1 điểm)',
+                    ],
+                    'point_conversion_rate' => [
+                        'label' => __('admin.settings.field_labels.point_conversion_rate'),
+                        'type' => 'number',
+                        'default' => 1000,
+                        'hint' => 'Giá trị quy đổi 1 điểm ra VNĐ khi thanh toán đổi điểm trừ tiền (VD: 1 điểm = 1.000 VNĐ)',
+                    ],
+                    'minimum_points_to_redeem' => [
+                        'label' => __('admin.settings.field_labels.minimum_points_to_redeem'),
+                        'type' => 'number',
+                        'default' => 10,
+                        'hint' => 'Số điểm tối thiểu để được áp dụng đổi điểm trong một đơn hàng',
+                    ],
+                    'max_redeem_percentage' => [
+                        'label' => __('admin.settings.field_labels.max_redeem_percentage'),
+                        'type' => 'number',
+                        'default' => 50,
+                        'hint' => 'Tỷ lệ giảm giá tối đa bằng điểm thưởng (% tổng đơn hàng, ví dụ: 50%)',
+                    ],
+                    'exclude_sale_items' => [
+                        'label' => __('admin.settings.field_labels.exclude_sale_items'),
+                        'type' => 'boolean',
+                        'default' => false,
+                        'hint' => 'Không tích điểm cho các sản phẩm đang có giá khuyến mãi (Sale)',
+                    ],
+                    'excluded_category_ids' => [
+                        'label' => __('admin.settings.field_labels.excluded_category_ids'),
+                        'type' => 'multiselect',
+                        'default' => [],
+                        'options' => $this->productCategoryOptions(),
+                        'hint' => 'Chọn các danh mục sản phẩm không được áp dụng tích điểm thưởng',
+                    ],
+                    'excluded_product_ids' => [
+                        'label' => __('admin.settings.field_labels.excluded_product_ids'),
+                        'type' => 'multiselect',
+                        'default' => [],
+                        'options' => $this->productOptions(true),
+                        'hint' => 'Chọn các sản phẩm cụ thể không được áp dụng tích điểm thưởng',
+                    ],
+                ],
+                'management_actions' => [
+                    ['label' => 'admin.loyalty.management', 'route' => 'admin.loyalty-points.index', 'visible_when' => 'enabled'],
+                ],
+            ],
             'footer' => [
                 'label' => 'admin.sidebar.footer_settings',
                 'description' => 'admin.settings.footer_description',
                 'fields' => [
-                    'copyright' => ['label' => __('admin.settings.field_labels.copyright'), 'default' => '© 2025 Company Name'],
-                    'links' => ['label' => __('admin.settings.field_labels.links'), 'type' => 'json', 'default' => []],
+                    'copyright' => ['label' => __('admin.settings.field_labels.copyright'), 'default' => '© 2026 Nova Club Store. All rights reserved.'],
+                    'menu_handle' => [
+                        'label' => __('admin.settings.field_labels.links'),
+                        'type' => 'footer_menu',
+                        'default' => 'footer-menu',
+                        'hint' => __('admin.settings.field_labels.footer_menu_hint'),
+                    ],
+                ],
+                'management_actions' => [
+                    ['label' => 'admin.sidebar.menus', 'route' => 'admin.menus.index'],
                 ],
             ],
             'mail' => [
@@ -386,7 +348,13 @@ class SettingController extends BaseCrudController
                 'fields' => [
                     'enabled' => ['label' => __('admin.settings.field_labels.enabled'), 'type' => 'boolean', 'default' => false],
                     'log_retention_days' => ['label' => __('admin.settings.field_labels.log_retention_days'), 'type' => 'number', 'default' => 30],
-                    'allowed_roles' => ['label' => __('admin.settings.field_labels.allowed_roles'), 'type' => 'json', 'default' => []],
+                    'allowed_roles' => [
+                        'label' => __('admin.settings.field_labels.allowed_roles'),
+                        'type' => 'multiselect',
+                        'default' => [],
+                        'options' => $this->roleOptions(),
+                        'hint' => 'Chọn các vai trò (roles) được phép tương tác và cấu hình webhook',
+                    ],
                 ],
                 'management_actions' => [
                     ['label' => 'admin.webhook.management', 'route' => 'admin.webhooks.index', 'visible_when' => 'enabled'],
@@ -400,7 +368,13 @@ class SettingController extends BaseCrudController
                     'enabled' => ['label' => __('admin.settings.field_labels.enabled'), 'type' => 'boolean', 'default' => true],
                     'idempotency_ttl' => ['label' => __('admin.settings.field_labels.idempotency_ttl'), 'type' => 'number', 'default' => 86400],
                     'hmac_secret' => ['label' => __('admin.settings.field_labels.hmac_secret'), 'type' => 'password', 'default' => null],
-                    'allowed_roles' => ['label' => __('admin.settings.field_labels.allowed_roles'), 'type' => 'json', 'default' => []],
+                    'allowed_roles' => [
+                        'label' => __('admin.settings.field_labels.allowed_roles'),
+                        'type' => 'multiselect',
+                        'default' => [],
+                        'options' => $this->roleOptions(),
+                        'hint' => 'Chọn các vai trò (roles) được phép tương tác API',
+                    ],
                 ],
             ],
             'advanced' => [
@@ -423,31 +397,12 @@ class SettingController extends BaseCrudController
         ];
     }
 
-    private function settingsClassForGroup(string $group): ?string
+    private function roleOptions(): array
     {
-        return match ($group) {
-            'settings' => DBSettings::class,
-            'general' => GeneralSettings::class,
-            'products' => ProductSettings::class,
-            'checkout' => \App\Settings\CheckoutSettings::class,
-            'inventory' => InventorySettings::class,
-            'marketing' => MarketingSettings::class,
-            'footer' => FooterSettings::class,
-            'mail' => MailSettings::class,
-            'webhook' => WebhookSettings::class,
-            'api' => ApiSettings::class,
-            'advanced' => AdvancedSettings::class,
-            'custom' => CustomSettings::class,
-            'maintenance' => MaintenanceSettings::class,
-            default => null,
-        };
-    }
-
-    private function flushStorefrontCaches(): void
-    {
-        foreach (config('app.supported_locales', ['vi', 'en']) as $localeConfig) {
-            $locale = is_array($localeConfig) ? ($localeConfig['code'] ?? 'vi') : (string) $localeConfig;
-            Cache::forget('storefront_settings_v1_' . $locale);
+        try {
+            return Role::orderBy('name')->pluck('name', 'name')->toArray();
+        } catch (\Throwable) {
+            return [];
         }
     }
 }

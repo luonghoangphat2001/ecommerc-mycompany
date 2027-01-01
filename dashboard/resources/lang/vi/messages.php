@@ -1,8 +1,12 @@
 <?php
 
 return [
+    'menu_not_found' => 'Không tìm thấy menu.',
     'price_mismatch' => 'Giá sản phẩm đã thay đổi. Vui lòng kiểm tra lại giỏ hàng.',
     'insufficient_stock' => 'Không đủ tồn kho cho một hoặc nhiều sản phẩm trong đơn hàng.',
+    'record_already_processed' => 'Phiếu kho đã xử lý nên không thể sửa, xóa hoặc xử lý lại. Hãy lập phiếu mới để điều chỉnh.',
+    'transfer_target_required' => 'Phiếu điều chuyển cần có kho nhận, và kho nhận phải khác kho xuất.',
+    'transfer_variant_unsupported' => 'Chưa điều chuyển được sản phẩm có biến thể, vì dòng phiếu kho không ghi biến thể nào.',
     'concurrency_collision' => 'Tồn kho đã được cập nhật bởi yêu cầu khác. Vui lòng thử lại.',
 
     /* API Success & Error Messages */

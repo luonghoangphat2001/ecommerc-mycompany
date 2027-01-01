@@ -56,6 +56,8 @@ return [
 
     'asset_url' => env('ASSET_URL', null),
 
+    'admin_prefix' => env('ADMIN_PREFIX', 'admin'),
+
     /*
     |--------------------------------------------------------------------------
     | Application Timezone

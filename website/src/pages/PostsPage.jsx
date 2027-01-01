@@ -1,17 +1,37 @@
-import React from 'react';
-import PostList from '../features/post/components/PostList';
-import { usePostList } from '../features/post/hooks/usePostList';
+import React from "react"
+import PostList from "../features/post/components/PostList"
+import { usePostList } from "../features/post/hooks/usePostList"
+import useSettingsStore from "../store/useSettingsStore"
+import { PageHeading } from "../components/common"
+import useSeo from "../utils/useSeo"
 
 const PostsPage = () => {
-  const { data: postsData, isLoading } = usePostList({ per_page: 12 });
-  const posts = postsData?.data?.data || postsData?.data || [];
+    const translate = useSettingsStore((state) => state.translate)
+    const { data: postsData, isLoading } = usePostList({ per_page: 12 })
+    const posts = postsData?.data?.data || postsData?.data || []
 
-  return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8">
-      <h1 className="text-3xl font-bold text-gray-900 mb-8">Blog</h1>
-      <PostList posts={posts} loading={isLoading} />
-    </div>
-  );
-};
+    useSeo({
+        title: translate("blog.title") || translate("header.blog") || "News & Editorial Insights",
+        description:
+            translate("blog.subtitle") ||
+            "Product guides, industry updates, and announcements from our editorial team.",
+        canonicalPath: "/posts",
+    })
 
-export default PostsPage;
+    return (
+        <div className="w-full">
+            <div className="mb-6 pb-5 border-b border-slate-200/90">
+                <PageHeading size="lg">
+                    {translate("blog.title") || translate("header.blog") || "News & Editorial Insights"}
+                </PageHeading>
+                <p className="text-sm text-slate-500 mt-1">
+                    {translate("blog.subtitle") ||
+                        "Product guides, industry updates, and announcements from our editorial team."}
+                </p>
+            </div>
+            <PostList posts={posts} loading={isLoading} />
+        </div>
+    )
+}
+
+export default PostsPage

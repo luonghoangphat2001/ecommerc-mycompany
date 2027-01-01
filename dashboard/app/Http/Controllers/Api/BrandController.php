@@ -3,8 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Api\BaseApiController;
-use App\Http\Requests\API\Brand\StoreBrandRequest;
-use App\Http\Requests\API\Brand\UpdateBrandRequest;
+use App\Http\Requests\API\BrandRequest;
 use App\Http\Resources\Api\BrandResource;
 use App\Models\Brand;
 use App\Ecommerce\Product\Contracts\BrandServiceInterface;
@@ -27,21 +26,23 @@ class BrandController extends BaseApiController
     #[ApiList(
         path: '/brands',
         summary: 'List of Brands',
-        tags: 'Storefront - Brands',
+        tags: 'Brands',
         requiresAuth: false,
         responseData: '#/components/schemas/BrandResource'
     )]
+
+
     public function index(Request $request)
     {
-        $perPage = $request->get('per_page', 10);
-        $brands = $this->brandService->paginateBrands($perPage);
+        $perPage = (int) $request->get('per_page', 50);
+        $brands = Brand::withCount('products')->paginate($perPage);
         return $this->ok(BrandResource::collection($brands));
     }
 
     #[ApiPost(
         path: '/brands',
         summary: 'Create Brand',
-        tags: 'Storefront - Brands',
+        tags: 'Brands',
         requestBody: new OAT\RequestBody(
             required: true,
             content: new OAT\JsonContent(
@@ -56,24 +57,28 @@ class BrandController extends BaseApiController
         ),
         responseData: '#/components/schemas/BrandResource'
     )]
-    public function store(StoreBrandRequest $request)
+
+
+    public function store(BrandRequest $request)
     {
         $dto = BrandDTO::fromRequest($request);
         $brand = $this->brandService->createBrand($dto->toArray());
-        
+
         return $this->created(new BrandResource($brand));
     }
 
     #[ApiGet(
         path: '/brands/{brand}',
         summary: 'Brand Details',
-        tags: 'Storefront - Brands',
+        tags: 'Brands',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'brand', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Brand ID')
         ],
         responseData: '#/components/schemas/BrandResource'
     )]
+
+
     public function show(Brand $brand)
     {
         return $this->ok(new BrandResource($brand));
@@ -82,7 +87,7 @@ class BrandController extends BaseApiController
     #[ApiUpdate(
         path: '/brands/{brand}',
         summary: 'Update Brand',
-        tags: 'Storefront - Brands',
+        tags: 'Brands',
         parameters: [
             new OAT\Parameter(name: 'brand', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Brand ID')
         ],
@@ -99,22 +104,26 @@ class BrandController extends BaseApiController
         ),
         responseData: '#/components/schemas/BrandResource'
     )]
-    public function update(UpdateBrandRequest $request, Brand $brand)
+
+
+    public function update(BrandRequest $request, Brand $brand)
     {
         $dto = BrandDTO::fromRequest($request);
         $this->brandService->updateBrand($brand->id, $dto->toArray());
-        
+
         return $this->ok(new BrandResource($brand->fresh()));
     }
 
     #[ApiDelete(
         path: '/brands/{brand}',
         summary: 'Delete Brand',
-        tags: 'Storefront - Brands',
+        tags: 'Brands',
         parameters: [
             new OAT\Parameter(name: 'brand', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Brand ID')
         ]
     )]
+
+
     public function destroy(Brand $brand)
     {
         $this->brandService->deleteBrand($brand->id);

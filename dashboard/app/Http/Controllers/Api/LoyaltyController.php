@@ -2,7 +2,8 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Http\Controllers\Api\BaseApiController;
+use App\Ecommerce\Settings\Contracts\FeaturePolicyServiceInterface;
+use App\Http\Requests\API\LoyaltyHistoryRequest;
 use App\Settings\LoyaltySettings;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -12,11 +13,15 @@ use App\Swagger\Attributes\ApiList;
 
 class LoyaltyController extends BaseApiController
 {
+    public function __construct(
+        protected LoyaltySettings $settings,
+        protected FeaturePolicyServiceInterface $featurePolicy
+    ) {}
 
     #[ApiGet(
         path: '/user/loyalty/points',
         summary: 'Get User Loyalty Points',
-        tags: 'Storefront - Loyalty',
+        tags: 'Loyalty',
         requiresAuth: true,
         responseData: [
             new OAT\Property(property: 'enabled', type: 'boolean', example: true),
@@ -26,35 +31,34 @@ class LoyaltyController extends BaseApiController
             new OAT\Property(property: 'point_conversion_rate', type: 'number', format: 'float', example: 1000)
         ]
     )]
+
+
     public function getPoints(Request $request): JsonResponse
     {
-        $settings = app(LoyaltySettings::class);
-
-        if (!$settings->enabled) {
-            return $this->ok([
-                'enabled' => false,
-                'current_points' => 0,
-                'lifetime_points' => 0,
-            ]);
-        }
+        $isEnabled = $this->featurePolicy->isLoyaltyEnabled();
 
         $user = $request->user();
-
-        $loyaltyPoint = $user->loyaltyPoint;
+        $loyaltyPoint = $user?->loyaltyPoint;
 
         return $this->ok([
-            'enabled' => true,
+            'enabled' => $isEnabled,
+            'points' => $loyaltyPoint?->current_points ?? 0,
+            'balance' => $loyaltyPoint?->current_points ?? 0,
             'current_points' => $loyaltyPoint?->current_points ?? 0,
             'lifetime_points' => $loyaltyPoint?->lifetime_points ?? 0,
-            'points_per_currency' => $settings->points_per_currency,
-            'point_conversion_rate' => $settings->point_conversion_rate,
+            'points_per_currency' => $this->settings->points_per_currency,
+            'point_conversion_rate' => $this->settings->point_conversion_rate,
+            'spending_amount_per_point' => $this->settings->spending_amount_per_point ?? 10000,
+            'minimum_points_to_redeem' => $this->settings->minimum_points_to_redeem ?? 10,
+            'max_redeem_percentage' => $this->settings->max_redeem_percentage ?? 50,
+            'exclude_sale_items' => (bool) ($this->settings->exclude_sale_items ?? false),
         ]);
     }
 
     #[ApiList(
         path: '/user/loyalty/history',
         summary: 'Loyalty Points History',
-        tags: 'Storefront - Loyalty',
+        tags: 'Loyalty',
         requiresAuth: true,
         responseData: [
             new OAT\Property(property: 'id', type: 'integer', example: 1),
@@ -65,32 +69,28 @@ class LoyaltyController extends BaseApiController
             new OAT\Property(property: 'created_at', type: 'string', format: 'date-time')
         ]
     )]
-    public function getHistory(Request $request): JsonResponse
+
+
+    public function getHistory(LoyaltyHistoryRequest $request): JsonResponse
     {
-        $settings = app(LoyaltySettings::class);
-
-        if (!$settings->enabled) {
-            return $this->ok([]);
-        }
-
-        $validated = $request->validate([
-            'per_page' => 'integer|min:1|max:100',
-            'page' => 'integer|min:1',
-        ]);
+        $validated = $request->validated();
 
         $user = $request->user();
+        if (! $user) {
+            return $this->ok([]);
+        }
 
         $logs = $user->loyaltyLogs()
             ->orderBy('created_at', 'desc')
             ->paginate($validated['per_page'] ?? 15);
 
-        return $this->ok($logs->map(fn($log) => [
+        return $this->ok($logs->through(fn ($log) => [
             'id' => $log->id,
-            'action_type' => $log->action_type,
+            'action_type' => $log->action_type instanceof \BackedEnum ? $log->action_type->value : $log->action_type,
             'points_changed' => $log->points_changed,
             'order_id' => $log->order_id,
             'expired_at' => $log->expired_at?->toDateTimeString(),
-            'created_at' => $log->created_at->toDateTimeString(),
+            'created_at' => $log->created_at?->toDateTimeString(),
         ]));
     }
 }

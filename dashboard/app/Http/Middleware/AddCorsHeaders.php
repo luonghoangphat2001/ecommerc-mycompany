@@ -15,13 +15,29 @@ class AddCorsHeaders
      */
     public function handle(Request $request, Closure $next): Response
     {
-        $response = $next($request);
-        
-        // Add CORS headers for all responses
-        $response->headers->set('Access-Control-Allow-Origin', 'http://localhost:3000');
-        $response->headers->set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-        $response->headers->set('Access-Control-Allow-Headers', 'Content-Type, Authorization');
-        
+        $origin = $request->headers->get('Origin');
+        $allowedOrigins = config('cors.allowed_origins', []);
+
+        if ($request->isMethod('OPTIONS')) {
+            $response = response('', 204);
+        } else {
+            $response = $next($request);
+        }
+
+        if ($origin !== null && in_array($origin, $allowedOrigins, true)) {
+            $requestedHeaders = $request->headers->get('Access-Control-Request-Headers');
+            $allowedHeaders = $requestedHeaders 
+                ? $requestedHeaders 
+                : 'Content-Type, Authorization, X-Requested-With, X-Locale, x-locale, Accept, Origin, X-CSRF-TOKEN';
+
+            $response->headers->set('Access-Control-Allow-Origin', $origin);
+            $response->headers->set('Access-Control-Allow-Credentials', 'true');
+            $response->headers->set('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
+            $response->headers->set('Access-Control-Allow-Headers', $allowedHeaders);
+            $response->headers->set('Access-Control-Max-Age', '86400');
+            $response->headers->set('Vary', 'Origin');
+        }
+
         return $response;
     }
 }

@@ -3,8 +3,8 @@
 namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Admin\Crud\BaseCrudController;
+use App\Http\Requests\Admin\MediaUploadRequest;
 use App\Models\Media;
-use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Request;
 use Illuminate\View\View;
 
@@ -39,7 +39,7 @@ class MediaController extends BaseCrudController
 
         return view('admin.media.index', [
             'title' => 'Media',
-            'items' => $query->latest('id')->paginate(18)->withQueryString(),
+            'items' => $this->paginateIndex($query, 18),
             'fields' => $this->visibleFields('index'),
             'routePrefix' => $this->routePrefix(),
             'viewMode' => $viewMode,
@@ -69,5 +69,34 @@ class MediaController extends BaseCrudController
             'description' => ['label' => __('admin.media.fields.description'), 'type' => 'textarea', 'rules' => ['nullable', 'string']],
             'caption' => ['label' => __('admin.media.fields.caption'), 'type' => 'textarea', 'rules' => ['nullable', 'string']],
         ];
+    }
+
+    public function upload(MediaUploadRequest $request)
+    {
+        $file = $request->file('file');
+        $path = $file->store('uploads', 'public');
+        $url = asset('storage/' . $path);
+
+        try {
+            Media::create([
+                'name' => pathinfo($file->getClientOriginalName(), PATHINFO_FILENAME),
+                'file_name' => $file->getClientOriginalName(),
+                'mime_type' => $file->getMimeType(),
+                'disk' => 'public',
+                'size' => $file->getSize(),
+                'path' => $path,
+                'visibility' => 'public',
+                'type' => 'image',
+                'ext' => $file->getClientOriginalExtension(),
+            ]);
+        } catch (\Throwable $e) {
+            report($e);
+        }
+
+        return response()->json([
+            'success' => true,
+            'url' => $url,
+            'path' => $path,
+        ]);
     }
 }

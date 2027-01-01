@@ -24,32 +24,31 @@ class ComboController extends BaseApiController
     #[ApiList(
         path: '/combos',
         summary: 'List of Combos',
-        tags: 'Storefront - Combos',
+        tags: 'Combos',
         requiresAuth: false,
         responseData: '#/components/schemas/ComboResource'
     )]
+
+
     public function index(Request $request): JsonResponse
     {
-        $validated = $request->validate([
-            'per_page' => 'integer|min:1|max:100',
-            'page' => 'integer|min:1',
-        ]);
-
         $combos = $this->comboService->getActiveCombos();
 
-        return $this->ok(ComboResource::collection($combos->paginate($validated['per_page'] ?? 15)));
+        return $this->ok(ComboResource::collection($combos));
     }
 
     #[ApiGet(
         path: '/combos/{slug}',
         summary: 'Combo Details',
-        tags: 'Storefront - Combos',
+        tags: 'Combos',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'slug', in: 'path', required: true, schema: new OAT\Schema(type: 'string', example: 'summer-combo'), description: 'Combo Slug')
         ],
         responseData: '#/components/schemas/ComboResource'
     )]
+
+
     public function show(string $slug): JsonResponse
     {
         $combo = $this->comboService->getComboBySlug($slug);

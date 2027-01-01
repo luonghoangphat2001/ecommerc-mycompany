@@ -2,11 +2,15 @@
 
 namespace App\Http\Controllers\Api;
 
-use App\Http\Controllers\Api\BaseApiController;
-use App\Ecommerce\Cart\Contracts\CartServiceInterface;
 use App\Ecommerce\Cart\Contracts\CartCalculationServiceInterface;
+use App\Ecommerce\Cart\Contracts\CartServiceInterface;
+use App\Ecommerce\Product\Contracts\ProductRepositoryInterface;
+use App\Ecommerce\Settings\Contracts\FeaturePolicyServiceInterface;
 use App\Ecommerce\Shipping\Contracts\ShippingServiceInterface;
-use App\Models\Product;
+use App\Ecommerce\Shipping\Services\PackageCalculator;
+use App\Http\Requests\API\CartRequest;
+use App\Http\Resources\Api\CartResource;
+use App\Http\Resources\Api\ProductResource;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use OpenApi\Attributes as OAT;
@@ -18,17 +22,19 @@ use App\Swagger\Attributes\ApiDelete;
 
 class CartController extends BaseApiController
 {
-
     public function __construct(
         protected CartServiceInterface $cartService,
         protected CartCalculationServiceInterface $calculationService,
-        protected ShippingServiceInterface $shippingService
+        protected ShippingServiceInterface $shippingService,
+        protected ProductRepositoryInterface $productRepository,
+        protected FeaturePolicyServiceInterface $featurePolicy,
+        protected PackageCalculator $packageCalculator,
     ) {}
 
     #[ApiPost(
         path: '/cart',
         summary: 'Get Cart Information',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         requestBody: new OAT\RequestBody(
             required: false,
@@ -51,11 +57,13 @@ class CartController extends BaseApiController
             new OAT\Property(property: 'notifications', type: 'array', items: new OAT\Items(type: 'string'))
         ]
     )]
-    public function index(Request $request): JsonResponse
+
+
+    public function index(CartRequest $request): JsonResponse
     {
-        $items = $request->input('items', []);
+        $items = $this->extractCartItems($request);
         $validated = $this->cartService->syncAndValidate($items);
-        
+
         $summary = $this->calculationService->calculate(
             $validated['items'] ?? [],
             $request->input('country', 'VN'),
@@ -64,17 +72,56 @@ class CartController extends BaseApiController
             $request->input('coupon_code')
         );
 
-        return $this->success([
+        return $this->success(new CartResource([
             'items' => $validated['items'] ?? [],
             'summary' => $summary,
             'notifications' => $validated['notifications'] ?? [],
-        ]);
+        ]));
+    }
+
+    protected function extractCartItems(Request $request): array
+    {
+        $items = $request->input('items');
+        if (is_array($items)) {
+            return $items;
+        }
+
+        $all = $request->all();
+        if (is_array($all) && isset($all[0]) && is_array($all[0])) {
+            return $all;
+        }
+
+        return [];
+    }
+
+    public function suggestions(Request $request): JsonResponse
+    {
+        $items = $this->extractCartItems($request);
+        $excludeIds = collect($items)
+            ->map(fn ($item) => $item['product_id'] ?? $item['id'] ?? null)
+            ->filter()
+            ->map(fn ($id) => (int) $id)
+            ->values()
+            ->all();
+
+        $limit = (int) $request->input('limit', 4);
+
+        $products = $this->productRepository->query()
+            ->with(['categories', 'brand', 'featuredImage', 'inventories'])
+            ->where('is_visible', true)
+            ->when(! empty($excludeIds), fn ($q) => $q->whereNotIn('id', $excludeIds))
+            ->orderByDesc('featured')
+            ->orderByDesc('id')
+            ->limit($limit)
+            ->get();
+
+        return $this->ok(ProductResource::collection($products));
     }
 
     #[ApiPost(
         path: '/cart/sync',
         summary: 'Sync Cart',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         requestBody: new OAT\RequestBody(
             required: true,
@@ -97,30 +144,17 @@ class CartController extends BaseApiController
             new OAT\Property(property: 'notifications', type: 'array', items: new OAT\Items(type: 'string'))
         ]
     )]
-    public function sync(Request $request): JsonResponse
-    {
-        $items = $request->input('items', []);
-        $validated = $this->cartService->syncAndValidate($items);
-        
-        $summary = $this->calculationService->calculate(
-            $validated['items'] ?? [],
-            $request->input('country', 'VN'),
-            $request->input('state'),
-            $request->input('shipping_method'),
-            $request->input('coupon_code')
-        );
 
-        return $this->success([
-            'items' => $validated['items'] ?? [],
-            'summary' => $summary,
-            'notifications' => $validated['notifications'] ?? [],
-        ]);
+
+    public function sync(CartRequest $request): JsonResponse
+    {
+        return $this->index($request);
     }
 
     #[ApiPost(
         path: '/cart/items',
         summary: 'Add Item to Cart',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         requestBody: new OAT\RequestBody(
             required: true,
@@ -141,33 +175,49 @@ class CartController extends BaseApiController
             new OAT\Property(property: 'available', type: 'boolean', example: true),
         ]
     )]
-    public function addItem(Request $request): JsonResponse
-    {
-        $request->validate([
-            'product_id' => 'required|integer|exists:shop_products,id',
-            'quantity' => 'required|integer|min:1',
-        ]);
 
-        $product = Product::findOrFail($request->product_id);
-        
-        if ($product->qty < $request->quantity) {
-            return $this->error('Sản phẩm không đủ số lượng trong kho', 422);
+
+    public function addItem(CartRequest $request): JsonResponse
+    {
+        $policy = $this->featurePolicy;
+
+        if (! $policy->isEcommerceEnabled()) {
+            return $this->error('Cửa hàng hiện đang tạm dừng hoạt động.', 503);
+        }
+
+        if ($policy->isCatalogMode()) {
+            return $this->error('Hệ thống đang ở chế độ xem danh mục (Catalog Mode), không hỗ trợ thêm vào giỏ hàng.', 422);
+        }
+
+        $validated = $request->validated();
+        $product = $this->productRepository->find((int) $validated['product_id']);
+
+        if (! $product) {
+            return $this->error(__('messages.product_not_found') ?? 'Product not found', 404);
+        }
+
+        if ($product->isCombo() && ! $policy->isComboEnabled()) {
+            return $this->error('Sản phẩm combo hiện đang tạm ngừng hỗ trợ.', 422);
+        }
+
+        if ($policy->isInventoryTrackingEnabled() && $product->qty < $validated['quantity']) {
+            return $this->error(__('messages.insufficient_stock') ?? 'Insufficient product stock', 422);
         }
 
         return $this->success([
             'product_id' => $product->id,
             'name' => $product->name,
             'price' => $product->price,
-            'quantity' => $request->quantity,
-            'subtotal' => $product->price * $request->quantity,
+            'quantity' => $validated['quantity'],
+            'subtotal' => $product->price * $validated['quantity'],
             'available' => true,
-        ], 'Thêm vào giỏ hàng thành công');
+        ], __('messages.cart_item_added') ?? 'Product added to cart');
     }
 
     #[ApiUpdate(
         path: '/cart/items/{itemId}',
         summary: 'Update Item Quantity',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'itemId', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Product ID')
@@ -187,33 +237,43 @@ class CartController extends BaseApiController
             new OAT\Property(property: 'available', type: 'boolean', example: true),
         ]
     )]
-    public function updateItem(Request $request, $itemId): JsonResponse
-    {
-        $request->validate([
-            'quantity' => 'required|integer|min:0',
-        ]);
 
-        $product = Product::find($itemId);
-        
-        if (!$product) {
-            return $this->error('Sản phẩm không tồn tại', 404);
+
+    public function updateItem(CartRequest $request, $itemId): JsonResponse
+    {
+        $policy = $this->featurePolicy;
+
+        if (! $policy->isEcommerceEnabled()) {
+            return $this->error('Cửa hàng hiện đang tạm dừng hoạt động.', 503);
         }
 
-        if ($request->quantity > 0 && $product->qty < $request->quantity) {
-            return $this->error('Sản phẩm không đủ số lượng trong kho', 422);
+        if ($policy->isCatalogMode()) {
+            return $this->error('Hệ thống đang ở chế độ xem danh mục (Catalog Mode), không hỗ trợ cập nhật giỏ hàng.', 422);
+        }
+
+        $validated = $request->validated();
+        $product = $this->productRepository->find((int) $itemId);
+
+        if (! $product) {
+            return $this->error(__('messages.product_not_found') ?? 'Product not found', 404);
+        }
+
+        $quantity = (int) $validated['quantity'];
+        if ($policy->isInventoryTrackingEnabled() && $quantity > 0 && $product->qty < $quantity) {
+            return $this->error(__('messages.insufficient_stock') ?? 'Insufficient product stock', 422);
         }
 
         return $this->success([
             'product_id' => $product->id,
-            'quantity' => $request->quantity,
-            'available' => $request->quantity > 0 ? $product->qty >= $request->quantity : true,
+            'quantity' => $quantity,
+            'available' => $quantity > 0 ? (! $policy->isInventoryTrackingEnabled() || $product->qty >= $quantity) : true,
         ]);
     }
 
     #[ApiDelete(
         path: '/cart/items/{itemId}',
         summary: 'Remove Item from Cart',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         parameters: [
             new OAT\Parameter(name: 'itemId', in: 'path', required: true, schema: new OAT\Schema(type: 'integer', example: 1), description: 'Product ID')
@@ -222,29 +282,33 @@ class CartController extends BaseApiController
             new OAT\Property(property: 'removed', type: 'boolean', example: true)
         ]
     )]
+
+
     public function removeItem($itemId): JsonResponse
     {
-        return $this->success(['removed' => true], 'Đã xóa sản phẩm khỏi giỏ hàng');
+        return $this->success(['removed' => true], __('messages.cart_item_removed') ?? 'Cart item removed');
     }
 
     #[ApiDelete(
         path: '/cart',
         summary: 'Clear Cart',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         responseData: [
             new OAT\Property(property: 'cleared', type: 'boolean', example: true)
         ]
     )]
+
+
     public function clear(): JsonResponse
     {
-        return $this->success(['cleared' => true], 'Đã xóa toàn bộ giỏ hàng');
+        return $this->success(['cleared' => true], __('messages.cart_cleared') ?? 'Cart cleared');
     }
 
     #[ApiPost(
         path: '/cart/shipping-methods',
         summary: 'Get Shipping Methods',
-        tags: 'Storefront - Cart',
+        tags: 'Cart',
         requiresAuth: false,
         requestBody: new OAT\RequestBody(
             required: true,
@@ -266,17 +330,26 @@ class CartController extends BaseApiController
             ))
         ]
     )]
+
+
     public function shippingMethods(Request $request): JsonResponse
     {
-        $items = $request->input('items', []);
-        $subtotal = collect($items)->sum(fn($i) => ($i['price'] ?? 0) * ($i['quantity'] ?? 0));
-        
+        $policy = $this->featurePolicy;
+        if (! $policy->isShippingEnabled()) {
+            return $this->success([]);
+        }
+
+        $items = $this->extractCartItems($request);
+        $subtotal = collect($items)->sum(fn ($i) => ($i['price'] ?? 0) * ($i['quantity'] ?? 0));
+        $package = $this->packageCalculator->calculatePackage($items);
+
         $methods = $this->shippingService->getAvailableMethods(
             $request->input('country', 'VN'),
             $request->input('state'),
-            null,
-            null,
-            $subtotal
+            $request->input('postal_code') ?? $request->input('zip'),
+            $request->input('ward') ?? $request->input('region'),
+            $subtotal,
+            $package
         );
 
         return $this->success($methods);

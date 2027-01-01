@@ -242,7 +242,6 @@ class UnifiedShopSeeder extends Seeder
                     OrderItem::create([
                         'order_id' => $order->id,
                         'shop_product_id' => $product->id,
-                        'type' => 'product',
                         'name' => $product->getTranslation('name', 'vi'),
                         'qty' => $qty,
                         'unit_price' => $price,
@@ -268,10 +267,9 @@ class UnifiedShopSeeder extends Seeder
         $email = fake()->safeEmail();
         $phone = fake()->phoneNumber();
 
-        foreach (['shipping', 'billing'] as $type) {
+        foreach ([\App\Enums\AddressType::Shipping, \App\Enums\AddressType::Billing] as $type) {
             OrderAddress::factory()->create([
-                'addressable_id' => $order->id,
-                'addressable_type' => \App\Models\Order::class,
+                'order_id' => $order->id,
                 'type' => $type,
                 'first_name' => $fName,
                 'last_name' => $lName,
@@ -293,8 +291,8 @@ class UnifiedShopSeeder extends Seeder
             'amount' => $order->total,
             'currency' => 'VND',
             'provider' => 'COD',
-            'method' => 'cash',
-            'status' => 'success'
+            'method' => \App\Enums\PaymentMethod::Cod,
+            'status' => \App\Enums\PaymentStatus::Completed,
         ]);
     }
 }

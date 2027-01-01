@@ -1,10 +1,16 @@
 # General
 .DS_Store
 .agent/
+.agents/
 .vscode/
 .idea/
 *.log
+*.sql
+*.sql.gz
+*.dump
 .windsurf/
+.codex/
+.github/
 
 # Backend (dashboard)
 dashboard/node_modules/

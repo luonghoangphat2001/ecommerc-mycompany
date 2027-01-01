@@ -1,57 +1,49 @@
-@php
-    $isEmpty = is_null($value) || $value === '';
-    if (is_array($value) && empty($value)) {
-        $isEmpty = true;
-    }
-    $compact = $compact ?? false;
-@endphp
-
-@if ($isEmpty)
-    <span class="val-empty">Trống</span>
-@elseif (isset($record) && $record instanceof \Spatie\Permission\Models\Permission && isset($name) && $name === 'name')
-    <span class="badge bg-blue" style="font-weight: 600;">{{ \App\Support\AdminLabel::permission($value) }}</span>
-    <small class="cell-muted" style="display:block; font-size: 11px; margin-top: 2px;">code: {{ $value }}</small>
-@elseif (isset($record) && $record instanceof \Spatie\Permission\Models\Role && isset($name) && $name === 'name')
-    <span class="badge bg-blue" style="font-weight: 600;">{{ \App\Support\AdminLabel::role($value) }}</span>
-    <small class="cell-muted" style="display:block; font-size: 11px; margin-top: 2px;">code: {{ $value }}</small>
+@if ($value === null || $value === '')
+    <span class="val-empty">—</span>
+@elseif (in_array($name, ['shop_brand_id', 'brand'], true))
+    <span style="font-weight: 600; color: var(--fi-text);">{{ $brandLabel ?? $value }}</span>
+@elseif (in_array($name, ['price', 'old_price', 'sale_price', 'cost'], true) && is_numeric($value))
+    <span class="mono" style="font-weight: 700; color: var(--fi-text); font-size: 13.5px;">{{ number_format((float) $value) }} <span style="font-size: 11px; font-weight: 500; color: var(--fi-muted);">VND</span></span>
+@elseif ($record instanceof \Spatie\Permission\Models\Permission && $name === 'name')
+    <span class="badge bg-blue">{{ \App\Support\Admin::permissionLabel($value) }}</span>
+    <small class="cell-muted mono" style="display: block; font-size: 11px; margin-top: 2px;">{{ $value }}</small>
+@elseif ($record instanceof \Spatie\Permission\Models\Role && $name === 'name')
+    <span class="badge bg-blue">{{ \App\Support\Admin::roleLabel($value) }}</span>
+    <small class="cell-muted mono" style="display: block; font-size: 11px; margin-top: 2px;">{{ $value }}</small>
 @elseif ($type === 'image')
-    @php
-        $imagePath = $value;
-        if (is_numeric($value) && method_exists($record, 'featuredImage') && $record->featuredImage) {
-            $imagePath = $record->featuredImage->path;
-        } elseif (is_numeric($value)) {
-            $media = \Awcodes\Curator\Models\Media::find($value);
-            $imagePath = $media ? $media->path : $value;
-        }
-        $imageUrl = \Illuminate\Support\Facades\Storage::disk('public')->url($imagePath);
-    @endphp
-    <a href="{{ $imageUrl }}" target="_blank">
-        <img src="{{ $imageUrl }}" alt="Preview" class="preview-img" style="{{ $compact ? 'max-height: 40px; border-radius: 4px;' : '' }}">
-    </a>
+    @if ($imageUrl ?? null)
+        <a href="{{ $imageUrl }}" target="_blank">
+            <img src="{{ $imageUrl }}" alt="Preview" class="preview-img" style="{{ $compact ? 'width: 38px; height: 38px; object-fit: cover; border-radius: 6px; padding: 0;' : '' }}">
+        </a>
+    @else
+        <span class="val-empty">—</span>
+    @endif
 @elseif ($type === 'editor')
     @if ($compact)
-        <span class="val-empty">Nội dung HTML</span>
+        <span class="badge badge-secondary">HTML</span>
     @else
-        <div class="val-html">
-            {!! $value !!}
-        </div>
+        <div class="val-html">{!! $value !!}</div>
     @endif
 @elseif ($type === 'boolean' || $type === 'select')
-    @if (isset($field['options']) && array_key_exists($value, $field['options']))
-        {{ $field['options'][$value] }}
+    @if (isset($field['options']) && (is_string($value) || is_int($value)) && array_key_exists($value, $field['options']))
+        <span class="badge badge-{{ is_string($value) ? $value : 'secondary' }}">{{ $field['options'][$value] }}</span>
     @elseif (is_bool($value) || $value === '1' || $value === '0')
-        <span class="badge {{ $value ? 'bg-green' : 'bg-red' }}">
-            {{ $value ? 'Có' : 'Không' }}
-        </span>
+        <span class="badge {{ $value ? 'bg-green' : 'bg-gray' }}">{{ $value ? __('admin.common.enabled') : __('admin.common.disabled') }}</span>
     @else
-        {{ $value }}
+        <span class="badge badge-secondary">{{ \App\Support\Admin::format($value, true) }}</span>
+    @endif
+@elseif ($type === 'blocks')
+    @if ($compact)
+        <span class="badge badge-secondary">{{ \App\Support\Admin::format($value, true) }}</span>
+    @else
+        <div class="val-html mono" style="white-space: pre-wrap; font-size: 12px;">{{ \App\Support\Admin::format($value) }}</div>
     @endif
 @elseif (is_array($value))
     @if ($compact)
-        {{ count($value) }} mục
+        <span class="badge badge-secondary">{{ \App\Support\Admin::format($value, true) }}</span>
     @else
-        <div class="val-html" style="font-family: monospace; white-space: pre-wrap; font-size: 12px;">{{ json_encode($value, JSON_UNESCAPED_UNICODE | JSON_PRETTY_PRINT) }}</div>
+        <div class="val-html mono" style="white-space: pre-wrap; font-size: 12px;">{{ \App\Support\Admin::format($value) }}</div>
     @endif
 @else
-    {!! nl2br(e(\App\Support\AdminValue::format($value, $compact))) !!}
+    {!! nl2br(e(\App\Support\Admin::format($value, $compact))) !!}
 @endif

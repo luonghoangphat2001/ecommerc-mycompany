@@ -1,10 +1,11 @@
-import useSettingsStore from '../../../store/useSettingsStore';
 import React from 'react';
+import useSettingsStore from '../../../store/useSettingsStore';
 
 const ProductInventoryStatus = ({ inventoryStatus }) => {
-  const { translate } = useTranslation('product');
+  const { translate, settings } = useSettingsStore();
+  const manageStock = settings?.inventory?.manage_stock ?? true;
 
-  if (!inventoryStatus) return null;
+  if (!inventoryStatus || !manageStock) return null;
 
   const containerClass = "flex items-center gap-2";
   const dotClass = "w-2 h-2 rounded-full";
@@ -19,7 +20,9 @@ const ProductInventoryStatus = ({ inventoryStatus }) => {
   return (
     <div className={containerClass}>
       <span className={`${dotClass} ${statusColors[inventoryStatus.status] || 'bg-gray-500'}`} />
-      <span className={textClass}>{inventoryStatus.message}</span>
+      <span className={textClass}>
+        {inventoryStatus.message || translate(`product.${inventoryStatus.status}`) || inventoryStatus.status}
+      </span>
     </div>
   );
 };

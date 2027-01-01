@@ -1,0 +1,51 @@
+name: ecm
+
+services:
+  db:
+    image: mariadb:10.11
+    container_name: ecm-db
+    restart: unless-stopped
+    mem_limit: 256m
+    command: --innodb-buffer-pool-size=64M --max-connections=50
+    env_file:
+      - ./secrets/db.env
+    volumes:
+      - ecm_db_data:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    networks:
+      - ecm-network
+
+  dashboard:
+    build:
+      context: ./dashboard
+      dockerfile: Dockerfile
+    image: ecm-dashboard:active
+    container_name: ecm-dashboard
+    restart: unless-stopped
+    mem_limit: 512m
+    ports:
+      - "127.0.0.1:8009:80"
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+    env_file:
+      - ./secrets/dashboard.env
+    volumes:
+      - ./dashboard:/var/www/html
+      - ./secrets/dashboard.env:/var/www/html/.env
+    depends_on:
+      db:
+        condition: service_healthy
+    networks:
+      - ecm-network
+
+networks:
+  ecm-network:
+    driver: bridge
+
+volumes:
+  ecm_db_data:

@@ -22,7 +22,7 @@ Hệ thống vừa nhận được một đơn hàng mới. Dưới đây là th
 **Ghi chú từ khách:**
 {{ $order->notes ?: 'Không có' }}
 
-<x-mail::button :url="config('app.url') . '/admin/shop/orders/' . $order->id . '/edit'">
+<x-mail::button :url="config('app.url') . '/' . trim((string) config('app.admin_prefix', 'admin'), '/') . '/shop/orders/' . $order->id . '/edit'">
 Xử lý đơn hàng ngay
 </x-mail::button>
 

@@ -2,55 +2,77 @@
 
 namespace App\Ecommerce\Order\Services;
 
+use App\Ecommerce\Address\DTOs\Address\AddressDTO;
+use App\Ecommerce\Checkout\DTOs\CheckoutRequestDTO;
+use App\Ecommerce\Checkout\Services\CheckoutCalculatorService;
+use App\Ecommerce\Order\Actions\ChangeOrderItemQuantityAction;
+use App\Ecommerce\Order\Actions\UpdateOrderStatusAction;
+use App\Ecommerce\Order\Concerns\LocksOrderForUpdate;
 use App\Ecommerce\Order\Contracts\OrderRepositoryInterface;
 use App\Ecommerce\Order\Contracts\OrderServiceInterface;
-use App\Models\Order;
-use App\Models\OrderShipping;
+use App\Ecommerce\Order\Contracts\RefundServiceInterface;
 use App\Ecommerce\Order\Enums\OrderStatus;
-use App\Traits\HandleTransactions;
-use Illuminate\Support\Facades\DB;
-use Illuminate\Pagination\LengthAwarePaginator;
-use Illuminate\Database\Eloquent\Builder;
-
+use App\Ecommerce\Order\Events\OrderCreated;
 use App\Ecommerce\Product\Contracts\TaxServiceInterface;
 use App\Ecommerce\Shipping\Contracts\ShippingServiceInterface;
-use App\Ecommerce\Checkout\Services\CheckoutCalculatorService;
-use App\Ecommerce\Checkout\DTOs\CheckoutRequestDTO;
-use App\Ecommerce\Address\DTOs\Address\AddressDTO;
-
-use App\Ecommerce\Order\Events\OrderCreated;
-use App\Settings\MailSettings;
-use App\Mail\OrderCustomerMail;
-use App\Mail\OrderAdminMail;
+use App\Enums\PaymentStatus;
+use App\Enums\RefundType;
 use App\Jobs\SendOrderEmailJob;
+use App\Mail\OrderAdminMail;
+use App\Mail\OrderCustomerMail;
+use App\Models\Order;
+use App\Services\Logging\ModuleLogger;
+use App\Settings\MailSettings;
+use App\Support\Infrastructure;
+use App\Traits\HandleTransactions;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\Mail;
 
 class OrderService implements OrderServiceInterface
 {
     use HandleTransactions;
+    use LocksOrderForUpdate;
 
     protected $orderRepository;
+
     protected $taxService;
+
     protected $shippingService;
+
     protected $calculator;
+
     protected $refundService;
+
+    protected UpdateOrderStatusAction $updateOrderStatusAction;
+
+    protected ChangeOrderItemQuantityAction $changeOrderItemQuantityAction;
+
+    protected MailSettings $mailSettings;
 
     public function __construct(
         OrderRepositoryInterface $orderRepository,
         TaxServiceInterface $taxService,
         ShippingServiceInterface $shippingService,
         CheckoutCalculatorService $calculator,
-        \App\Ecommerce\Order\Contracts\RefundServiceInterface $refundService
+        RefundServiceInterface $refundService,
+        UpdateOrderStatusAction $updateOrderStatusAction,
+        ChangeOrderItemQuantityAction $changeOrderItemQuantityAction,
+        MailSettings $mailSettings
     ) {
         $this->orderRepository = $orderRepository;
         $this->taxService = $taxService;
         $this->shippingService = $shippingService;
         $this->calculator = $calculator;
         $this->refundService = $refundService;
+        $this->updateOrderStatusAction = $updateOrderStatusAction;
+        $this->changeOrderItemQuantityAction = $changeOrderItemQuantityAction;
+        $this->mailSettings = $mailSettings;
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function createOrder(array $data, array $items = []): Order
     {
@@ -58,7 +80,7 @@ class OrderService implements OrderServiceInterface
             /** @var Order $order */
             $order = $this->orderRepository->create($data);
 
-            if (!empty($items)) {
+            if (! empty($items)) {
                 foreach ($items as $item) {
                     $order->items()->create($item);
                 }
@@ -75,63 +97,48 @@ class OrderService implements OrderServiceInterface
     public function updateOrder(Order $order, array $data): Order
     {
         return $this->useTransaction(function () use ($order, $data) {
+            $order = $this->lockOrderForUpdate($order);
+
             // 1. Update basic order data (if any other than status)
-            $orderData = \Illuminate\Support\Arr::except($data, [
+            $orderData = Arr::except($data, [
                 'items', 'internal_note', 'shipping', 'billing', 'status',
                 'shipping_method_id', 'coupon_code', 'redeemed_points', 'manual_tax_amount',
-                'refund_type', 'refund_amount', 'refund_reason'
+                'refund_type', 'refund_amount', 'refund_reason',
             ]);
-            if (!empty($orderData)) {
+            if (! empty($orderData)) {
                 $this->orderRepository->update($order->id, $orderData);
             }
 
-            // 2. Handle Status Update
-            if (isset($data['status']) && $data['status'] !== $order->status->value) {
-                $newStatus = \App\Ecommerce\Order\Enums\OrderStatus::from($data['status']);
-                $this->updateStatus($order, $newStatus);
-
-                // Handle Refund creation if status changed to refunded
-                if ($newStatus->value === 'refunded') {
-                    $refundType = $data['refund_type'] ?? 'full';
-                    $refundAmount = $refundType === 'full' ? $order->total : (int) ($data['refund_amount'] ?? 0);
-                    $refundReason = $data['refund_reason'] ?? '';
-
-                    if ($refundAmount > 0) {
-                        try {
-                            $this->refundService->processRefund($order, $refundAmount, $refundReason, $refundType);
-                        } catch (\Exception $e) {
-                            \App\Services\Logging\ModuleLogger::order()->error('update_order_refund_failed', "Refund process failed during order update: " . $e->getMessage(), ['order_id' => $order->id, 'refund_amount' => $refundAmount]);
-                            throw $e; // Re-throw to rollback transaction
-                        }
-                    }
-                }
-            }
-
-            // 3. Update order items (prices and quantities)
+            // 2. Update order items (prices and quantities)
             if (isset($data['items']) && is_array($data['items'])) {
                 foreach ($data['items'] as $itemData) {
                     // Only update existing product items
-                    $order->productItems()->where('id', $itemData['id'])->update([
-                        'qty' => $itemData['qty'],
+                    $item = $order->items()->find($itemData['id']);
+                    if (! $item) {
+                        continue;
+                    }
+
+                    $quantity = (int) $itemData['qty'];
+                    if ($quantity !== $item->qty) {
+                        $this->changeOrderItemQuantityAction->execute($item, $quantity);
+                    }
+                    $item->update([
                         'unit_price' => $itemData['unit_price'],
-                        'total' => $itemData['qty'] * $itemData['unit_price'],
+                        'total' => $quantity * $itemData['unit_price'],
                     ]);
                 }
             }
 
-            // 4. Update internal note
+            // 3. Update internal note
             if (array_key_exists('internal_note', $data)) {
-                $order->metas()->updateOrCreate(
-                    ['key' => 'internal_note'],
-                    ['value' => $data['internal_note']]
-                );
+                $order->internal_note = $data['internal_note'];
             }
 
-            // 4.5 Update extra fees & promotions
+            // 4. Update extra fees & promotions
             if (array_key_exists('shipping_method_id', $data)) {
                 if ($data['shipping_method_id']) {
-                    $method = \App\Models\ShippingMethod::find($data['shipping_method_id']);
-                    if (!$order->shipping) {
+                    $method = $this->shippingService->resolveMethod((int) $data['shipping_method_id']);
+                    if (! $order->shipping) {
                         $order->shipping()->create(['shop_shipping_method_id' => $data['shipping_method_id'], 'method' => $method?->name]);
                     } else {
                         $order->shipping->update(['shop_shipping_method_id' => $data['shipping_method_id'], 'method' => $method?->name]);
@@ -155,59 +162,92 @@ class OrderService implements OrderServiceInterface
             }
 
             if (array_key_exists('redeemed_points', $data)) {
-                $order->metas()->updateOrCreate(
-                    ['key' => 'redeemed_points'],
-                    ['value' => (string) ($data['redeemed_points'] ?? 0)]
-                );
+                $order->redeemed_points = (int) ($data['redeemed_points'] ?? 0);
             }
 
             if (array_key_exists('manual_tax_amount', $data)) {
-                if ($data['manual_tax_amount'] !== null) {
-                    $order->metas()->updateOrCreate(
-                        ['key' => 'manual_tax_amount'],
-                        ['value' => (string) $data['manual_tax_amount']]
-                    );
-                } else {
-                    $order->metas()->where('key', 'manual_tax_amount')->delete();
-                }
+                $order->manual_tax_amount = $data['manual_tax_amount'];
             }
+            $order->save();
 
             // 5. Update addresses
             if (isset($data['shipping']) && $order->shippingAddress) {
                 $validation = $this->shippingService->validateAddress($data['shipping']);
-                if (!$validation['is_valid']) {
-                    throw new \Exception("Địa chỉ giao hàng không hợp lệ: " . implode(", ", $validation['errors']));
+                if (! $validation['is_valid']) {
+                    throw new \Exception('Địa chỉ giao hàng không hợp lệ: ' . implode(', ', $validation['errors']));
                 }
                 $order->shippingAddress->update($data['shipping']);
             }
             if (isset($data['billing']) && $order->billingAddress) {
                 $order->billingAddress->update($data['billing']);
             }
-            
-            return $this->recalculateTotals($order->fresh());
+
+            $order = $this->recalculateTotals($order->fresh());
+
+            // 6. The status comes last: a cancellation returns the quantities set above
+            // and a refund is measured against the recalculated total.
+            $newStatus = isset($data['status']) ? OrderStatus::from($data['status']) : $order->status;
+            if ($newStatus !== $order->status) {
+                if ($newStatus === OrderStatus::Refunded) {
+                    $this->refundOnUpdate($order, $data);
+                } else {
+                    $this->updateStatus($order, $newStatus);
+                }
+            }
+
+            return $order->refresh();
         });
     }
 
     /**
-     * @inheritDoc
+     * A partial refund leaves the order completed. It becomes refunded once its whole total went back.
      */
-    public function updateStatus(Order $order, OrderStatus $newStatus): bool
+    private function refundOnUpdate(Order $order, array $data): void
     {
-        return $this->orderRepository->update($order->id, ['status' => $newStatus]);
+        $this->updateOrderStatusAction->ensureAllowed($order, OrderStatus::Refunded);
+
+        $refundable = $this->refundService->getRefundableAmount($order);
+        $type = RefundType::from($data['refund_type'] ?? RefundType::Full->value);
+        $amount = $type === RefundType::Full ? $refundable : (int) ($data['refund_amount'] ?? 0);
+
+        // A completed order without a total left has nothing to pay back.
+        if ($type === RefundType::Partial || $refundable > 0) {
+            $this->processRefundOrThrow(
+                $order,
+                $amount,
+                $data['refund_reason'] ?? '',
+                $type->value,
+                'update_order_refund_failed',
+                'Refund process failed during order update.',
+                ['refund_amount' => $amount]
+            );
+        }
+
+        if ($amount >= $refundable) {
+            $this->updateStatus($order, OrderStatus::Refunded);
+        }
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
+     */
+    public function updateStatus(Order $order, OrderStatus $newStatus): bool
+    {
+        return $this->updateOrderStatusAction->execute($order, $newStatus);
+    }
+
+    /**
+     * {@inheritDoc}
      */
     public function recalculateTotals(Order $order): Order
     {
         return $this->useTransaction(function () use ($order) {
-            // 1. Flush volatile pricing line items
-            $order->items()->whereIn('type', ['tax', 'shipping', 'fee'])->delete();
+            // 1. Product rows remain the only records in shop_order_items.
+            $order->taxes()->delete();
 
             // 2. Build items for checkout calculation
             $itemsForCalc = [];
-            foreach ($order->productItems as $item) {
+            foreach ($order->items as $item) {
                 // Determine tax_class_id based on product apply_tax setting
                 $taxClassId = null;
                 if ($item->product) {
@@ -239,9 +279,9 @@ class OrderService implements OrderServiceInterface
 
             // Get coupon code from order coupon snapshot
             $couponCode = $order->coupons()->first()?->coupon_code ?? null;
-            
+
             // Get redeemed points from order meta if it exists
-            $redeemedPoints = (int) $order->metas()->where('key', 'redeemed_points')->first()?->value ?? 0;
+            $redeemedPoints = (int) $order->redeemed_points;
 
             $calcRequest = new CheckoutRequestDTO(
                 items: $itemsForCalc,
@@ -254,73 +294,52 @@ class OrderService implements OrderServiceInterface
 
             $calcResult = $this->calculator->calculate($calcRequest);
 
-            // 4. Save tax details from calculation
+            // 4. Save tax breakdown in its dedicated table.
             foreach ($calcResult->appliedTaxes as $tax) {
-                $order->items()->create([
-                    'type' => 'tax',
+                $order->taxes()->create([
                     'name' => $tax['name'],
-                    'qty' => 1,
-                    'unit_price' => $tax['amount'],
-                    'total' => $tax['amount'],
+                    'amount' => (int) $tax['amount'],
+                    'is_shipping' => false,
+                    'metadata' => ['rate' => $tax['rate'] ?? null],
                 ]);
             }
 
-            // 5. Save shipping item and update OrderShipping
-            if ($calcResult->shippingTotal > 0) {
-                $order->items()->create([
-                    'type' => 'shipping',
-                    'name' => 'Giao hàng: ' . ($order->shipping?->method ?? 'Standard'),
-                    'qty' => 1,
-                    'unit_price' => $calcResult->shippingTotal,
-                    'total' => $calcResult->shippingTotal,
-                ]);
-                
-                if ($order->shipping) {
-                    $order->shipping->update(['amount' => $calcResult->shippingTotal]);
-                }
-            } else {
-                if ($order->shipping) {
-                    $order->shipping->update(['amount' => 0]);
-                }
+            // 5. Keep shipping charge on its dedicated shipping record.
+            if ($order->shipping) {
+                $order->shipping->update(['amount' => $calcResult->shippingTotal]);
             }
 
             // 6. Update coupons
             if ($couponCode) {
                 $order->coupons()->where('coupon_code', $couponCode)->update([
-                    'discount_amount' => $calcResult->discountTotal
+                    'discount_amount' => $calcResult->discountTotal,
                 ]);
             }
-            
-            // 6.5 Update loyalty discount meta
-            if ($calcResult->loyaltyDiscountTotal > 0) {
-                $order->metas()->updateOrCreate(
-                    ['key' => 'loyalty_discount'],
-                    ['value' => (string) $calcResult->loyaltyDiscountTotal]
-                );
-            } else {
-                $order->metas()->where('key', 'loyalty_discount')->delete();
-            }
 
-            // 7. Handle manual tax override
-            $manualTaxMeta = $order->metas()->where('key', 'manual_tax_amount')->first();
+            // 7. Apply the optional admin tax override.
             $taxAmount = $calcResult->taxTotal;
             $total = $calcResult->total;
-            
-            if ($manualTaxMeta && $manualTaxMeta->value !== null && $manualTaxMeta->value !== '') {
-                $manualTax = (int) $manualTaxMeta->value;
-                // If manual tax is higher than calculated tax, or just override completely?
-                // The user said: "nếu admin ko edit thì lấy tự động theo hệ thông admin có edit thì lấy cao hơn" -> wait, does that mean max(auto, manual) or override?
-                // "có edit thì lấy cao hơn" usually means "if edited, prioritize the edit". Let's just override it if it is set.
-                // Wait, "lấy cao hơn" could literally mean max(). I will use max to be safe.
-                if ($manualTax > $taxAmount) {
-                    $taxAmount = $manualTax;
-                    $total = $calcResult->subtotal - $calcResult->discountTotal - $calcResult->loyaltyDiscountTotal + $calcResult->shippingTotal + $taxAmount;
-                }
+
+            if ($order->manual_tax_amount !== null) {
+                $taxAmount = max($taxAmount, (int) $order->manual_tax_amount);
+                $total = $calcResult->subtotal - $calcResult->discountTotal - $calcResult->loyaltyDiscountTotal + $calcResult->shippingTotal + $taxAmount;
+            }
+
+            if ($taxAmount > $calcResult->taxTotal) {
+                $order->taxes()->create([
+                    'name' => 'Manual tax adjustment',
+                    'amount' => $taxAmount - $calcResult->taxTotal,
+                    'is_shipping' => false,
+                    'metadata' => ['source' => 'admin_override'],
+                ]);
             }
 
             // 8. Update order totals with all calculations
             $order->update([
                 'subtotal' => $calcResult->subtotal,
+                'discount_total' => $calcResult->discountTotal,
+                'loyalty_discount_total' => $calcResult->loyaltyDiscountTotal,
+                'shipping_total' => $calcResult->shippingTotal,
                 'tax_amount' => $taxAmount,
                 'total' => $total,
                 'currency' => $calcResult->currency,
@@ -332,7 +351,7 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function deleteOrder(Order $order): bool
     {
@@ -340,54 +359,36 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function cancel(Order $order, string $reason): bool
     {
-        return $this->useTransaction(function () use ($order, $reason) {
-            $order->metas()->updateOrCreate(
-                ['key' => 'cancellation_reason'],
-                ['value' => $reason]
-            );
-            $order->metas()->updateOrCreate(
-                ['key' => 'cancelled_at'],
-                ['value' => now()->toDateTimeString()]
-            );
-
-            return $order->update(['status' => OrderStatus::Cancelled]);
-        });
+        return $this->updateOrderStatusAction->execute($order, OrderStatus::Cancelled, ['cancellation_reason' => $reason]);
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function refund(Order $order, string $reason): bool
     {
         return $this->useTransaction(function () use ($order, $reason) {
-            $this->orderRepository->update($order->id, [
-                'status' => OrderStatus::Refunded,
-            ]);
+            $this->updateStatus($order, OrderStatus::Refunded);
 
-            try {
-                $this->refundService->processRefund($order, $order->total, $reason, 'full');
-            } catch (\Exception $e) {
-                \App\Services\Logging\ModuleLogger::order()->error('refund_failed', "Refund failed: " . $e->getMessage(), ['order_id' => $order->id]);
-                throw $e;
-            }
+            $this->processRefundOrThrow($order, $order->total, $reason, 'full', 'refund_failed', 'Refund failed.');
 
             return true;
         });
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function confirmPayment(Order $order): bool
     {
         return $this->useTransaction(function () use ($order) {
-            $order->payments()->where('status', 'pending')->update(['status' => 'paid']);
-            
-            // If order was pending, move to processing if paid? 
+            $order->payments()->where('status', PaymentStatus::Pending->value)->update(['status' => PaymentStatus::Paid->value]);
+
+            // If order was pending, move to processing if paid?
             // Often business logic dictates that paid orders move to Processing.
             if ($order->status === OrderStatus::Pending) {
                 $this->updateStatus($order, OrderStatus::Processing);
@@ -398,17 +399,16 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function sendOrderConfirmationMail(Order $order): void
     {
-        $settings = app(MailSettings::class);
         $mailClass = OrderCustomerMail::class;
 
-        if ($settings->use_queue_for_emails) {
-            SendOrderEmailJob::dispatch($order, $mailClass);
+        if ($this->mailSettings->use_queue_for_emails) {
+            $this->queueOrderMail($order, $mailClass);
         } else {
-            $customerEmail = $order->billingAddress?->email ?? $order->shippingAddress?->email ?? $order->user?->email;
+            $customerEmail = Infrastructure::customerEmail($order);
             if ($customerEmail) {
                 Mail::to($customerEmail)->send(new $mailClass($order));
             }
@@ -416,29 +416,34 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function sendAdminOrderNotification(Order $order): void
     {
-        $settings = app(MailSettings::class);
         $mailClass = OrderAdminMail::class;
 
-        if ($settings->use_queue_for_emails) {
-            SendOrderEmailJob::dispatch($order, $mailClass);
+        if ($this->mailSettings->use_queue_for_emails) {
+            $this->queueOrderMail($order, $mailClass);
         } else {
-            Mail::to(config('mail.from.address'))->send(new $mailClass($order));
+            Mail::to(Infrastructure::adminEmail())->send(new $mailClass($order));
         }
     }
+
+    private function queueOrderMail(Order $order, string $mailClass): void
+    {
+        SendOrderEmailJob::dispatch((int) $order->getKey(), $mailClass)->afterCommit();
+    }
+
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function hasPendingPayments(Order $order): bool
     {
-        return $order->payments()->where('status', 'pending')->exists();
+        return $order->payments()->where('status', PaymentStatus::Pending->value)->exists();
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function paginateFiltered(int $perPage = 15, ?int $userId = null): LengthAwarePaginator
     {
@@ -446,23 +451,23 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
-    public function getFullOrder(int|string $id): ?Order
+    public function getFullOrder(int | string $id): ?Order
     {
         return $this->orderRepository->getFullOrder($id);
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
-    public function find(int|string $id): ?Order
+    public function find(int | string $id): ?Order
     {
         return $this->orderRepository->find($id);
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getTaxTotal(Order $order): int
     {
@@ -470,7 +475,7 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getTotalShipping(Order $order): int
     {
@@ -478,7 +483,7 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getShippingTotalWithTax(Order $order): int
     {
@@ -486,7 +491,7 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getLoyaltyDiscountTotal(Order $order): int
     {
@@ -494,15 +499,7 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
-     */
-    public function getMetaValue(Order $order, string $key): ?string
-    {
-        return $this->orderRepository->getMetaValue($order, $key);
-    }
-
-    /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getDistinctStatuses(): array
     {
@@ -510,11 +507,42 @@ class OrderService implements OrderServiceInterface
     }
 
     /**
-     * @inheritDoc
+     * {@inheritDoc}
      */
     public function getTableQuery(): Builder
     {
         return $this->orderRepository->query()
-            ->with(['shippingAddress', 'billingAddress', 'metas', 'taxes', 'shipping', 'payments', 'productItems.tax', 'shipping.tax']);
+            ->with(['shippingAddress', 'billingAddress', 'taxes', 'shipping', 'payments', 'items.taxes', 'shipping.taxes']);
+    }
+
+    private function logRefundFailure(
+        string $event,
+        string $message,
+        Order $order,
+        \Throwable $exception,
+        array $context = []
+    ): void {
+        ModuleLogger::order()->error($event, $message, array_merge([
+            'order_id' => $order->id,
+            'exception' => get_class($exception),
+        ], $context));
+    }
+
+    private function processRefundOrThrow(
+        Order $order,
+        float $amount,
+        string $reason,
+        string $type,
+        string $event,
+        string $message,
+        array $context = []
+    ): void {
+        try {
+            $this->refundService->processRefund($order, $amount, $reason, $type);
+        } catch (\Exception $exception) {
+            $this->logRefundFailure($event, $message, $order, $exception, $context);
+
+            throw $exception;
+        }
     }
 }

@@ -31,10 +31,13 @@ return new class extends Migration
 
         Schema::create('shop_inventory_movements', function (Blueprint $table) {
             $table->id();
+            $table->string('movement_type')->index();
             $table->foreignId('shop_product_id')->constrained('shop_products')->cascadeOnDelete();
             $table->foreignId('warehouse_id')->constrained('shop_inventories')->cascadeOnDelete();
-            $table->string('reference_type')->nullable();
-            $table->unsignedBigInteger('reference_id')->nullable();
+            $table->nullableMorphs('source');
+            $table->unsignedBigInteger('variant_id')->nullable()->index();
+            $table->foreignId('restoration_of_movement_id')->nullable()
+                ->constrained('shop_inventory_movements')->nullOnDelete();
             $table->integer('prev_stock');
             $table->integer('quantity_changed');
             $table->integer('new_stock');

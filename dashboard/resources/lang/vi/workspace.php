@@ -3,6 +3,8 @@
 return [
     
     'default' => [
+        'title' => 'Không Gian Làm Việc',
+        'description' => 'Tổng quan phân hệ phòng ban và tác vụ vận hành',
         'statuses' => [
             'active' => 'Đang hoạt động',
             'suspended' => 'Tạm ngưng',
@@ -107,6 +109,7 @@ return [
             'partial' => 'Nhập kho 1 phần',
             'completed' => 'Hoàn tất',
             'defective' => 'Hàng lỗi / Hoàn',
+            'draft' => 'Bản nháp',
         ],
         'actions' => [
             'create_po' => '+ Tạo PO Mới',
@@ -161,9 +164,9 @@ return [
             'empty_incidents' => 'Không có sự cố nào.',
         ],
         'incident_types' => [
-            'late_delivery' => 'Giao trễ',
-            'damaged_goods' => 'Hàng hỏng',
-            'return_request' => 'Yêu cầu hoàn',
+            'late_delivery' => 'Giao hàng trễ',
+            'damaged_goods' => 'Hàng hư hỏng',
+            'return_request' => 'Yêu cầu hoàn trả',
             'system_error' => 'Lỗi hệ thống',
         ],
         'statuses' => [
