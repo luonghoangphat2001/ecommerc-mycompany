@@ -96,15 +96,15 @@ composer run pint
 
 ## Production deploy
 
-Workflow nằm ở `../.github/workflows/deploy-dashboard.yml` và chạy khi push vào branch `dashboarh` (giữ nguyên cách viết này vì đó là branch hiện được cấu hình).
+Workflow nằm ở `../.github/workflows/deploy.yml` và chạy tự động khi push vào branch `main` có thay đổi trong `dashboard/**` hoặc `.deploy/**` (hỗ trợ chạy tay qua `workflow_dispatch` với `target: dashboard` hoặc `all`).
 
 Pipeline thực hiện:
 
 1. cài PHP 8.4, Composer dependencies và validate/lint PHP;
 2. cài npm dependencies và build Vite assets;
-3. fetch source vào `/home/hpdev/deploy/ecommerce-dashboard-source`;
-4. deploy app vào `/home/hpdev/dashboard.hpdev.name.vn`;
-5. cài production Composer dependencies, migrate database, tạo storage link, cache config/view.
+3. upload artifact và fetch branch `main` vào `/srv/ecm/source`;
+4. sync source vào `/srv/ecm/dashboard` và cập nhật container Docker;
+5. cài production Composer dependencies, migrate database, tạo storage link, cache config/route/view và kiểm tra health check.
 
 Workflow yêu cầu GitHub secrets `SSH_HOST`, `SSH_PORT`, `SSH_USER`, `SSH_PRIVATE_KEY`, tùy chọn `SSH_PASSPHRASE` và dùng `GITHUB_TOKEN` để fetch repository. File `.env` production nằm trên server và được giữ lại khi deploy.
 

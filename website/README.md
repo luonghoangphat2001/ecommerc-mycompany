@@ -123,4 +123,4 @@ Backend tương ứng nằm tại [../dashboard](../dashboard). API route source
 
 ## Deploy
 
-Repository `apps` hiện có workflow deploy cho dashboard tại `../.github/workflows/deploy-dashboard.yml`; workflow đó không build hoặc deploy `website`. Vì vậy, sau `npm run build`, cần cấu hình riêng nơi host storefront để publish thư mục `build/` và trỏ API về domain dashboard. Không nên ghi website đã tự động deploy nếu chưa có workflow/hosting tương ứng.
+Workflow deploy nằm tập trung tại `../.github/workflows/deploy.yml` và tự động chạy job `deploy-website` khi push vào branch `main` có thay đổi trong `website/**` (hỗ trợ chạy tay qua `workflow_dispatch` với `target: website` hoặc `all`). Pipeline build React SPA với `REACT_APP_API_URL=/api/v1` và deploy atomic vào `/srv/ecm/website` (giữ 3 bản release gần nhất trong `/srv/ecm/releases/website`).

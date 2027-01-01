@@ -81,6 +81,20 @@ npm start                    # http://localhost:3000
 
 ---
 
+## 🚀 Production Deploy
+
+Deployment được quản lý tập trung trong 1 workflow duy nhất tại [`.github/workflows/deploy.yml`](./.github/workflows/deploy.yml) và **chỉ chạy trên branch `main`** (không cần branch `dashboarh` hay `website` riêng):
+
+| Thay đổi trên `main` | Job chạy | Thư mục đích trên server |
+|----------------------|----------|--------------------------|
+| `dashboard/**` hoặc `.deploy/**` | `deploy-dashboard` | `/srv/ecm/dashboard` (kèm Docker Compose & Laravel migrate/cache) |
+| `website/**` | `deploy-website` | `/srv/ecm/website` (atomic symlink từ `/srv/ecm/releases/website`, giữ 3 bản gần nhất) |
+| `.github/workflows/deploy.yml` | Cả 2 job | `/srv/ecm/dashboard` và `/srv/ecm/website` |
+
+Workflow cũng hỗ trợ chạy tay qua `workflow_dispatch` với tùy chọn `target`: `all`, `dashboard`, hoặc `website`.
+
+---
+
 ## 📚 Tài liệu chi tiết
 
 - [Backend README](./dashboard/README.md) — hướng dẫn cài đặt Laravel/Filament, danh sách Resource, API.

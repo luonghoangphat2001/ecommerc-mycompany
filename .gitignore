@@ -10,7 +10,8 @@
 *.dump
 .windsurf/
 .codex/
-.github/
+.github/*
+!.github/workflows/
 
 # Backend (dashboard)
 dashboard/node_modules/
