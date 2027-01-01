@@ -10,6 +10,7 @@ use App\Models\Product;
 use App\Models\ProductVariant;
 use App\Settings\InventorySettings;
 use App\Support\Media;
+use Illuminate\Support\Facades\DB;
 
 /**
  * Takes the quantity of an order item out of stock. Used when an order is placed
@@ -153,14 +154,33 @@ class DeductOrderItemStockAction
 
     private function decrementVariantStock(ProductVariant $variant, ?Product $product, int $quantity): void
     {
-        $variant->decrement('qty', $quantity);
-        $product?->decrement('total_stock', $quantity);
+        $qty = max(0, $quantity);
+        if ($qty === 0) {
+            return;
+        }
+
+        ProductVariant::whereKey($variant->id)->update([
+            'qty' => DB::raw("CASE WHEN qty >= {$qty} THEN qty - {$qty} ELSE 0 END"),
+        ]);
+
+        if ($product) {
+            Product::whereKey($product->id)->update([
+                'total_stock' => DB::raw("CASE WHEN total_stock >= {$qty} THEN total_stock - {$qty} ELSE 0 END"),
+            ]);
+        }
     }
 
     private function decrementProductStock(Product $product, int $quantity): void
     {
-        $product->decrement('qty', $quantity);
-        $product->decrement('total_stock', $quantity);
+        $qty = max(0, $quantity);
+        if ($qty === 0) {
+            return;
+        }
+
+        Product::whereKey($product->id)->update([
+            'qty' => DB::raw("CASE WHEN qty >= {$qty} THEN qty - {$qty} ELSE 0 END"),
+            'total_stock' => DB::raw("CASE WHEN total_stock >= {$qty} THEN total_stock - {$qty} ELSE 0 END"),
+        ]);
     }
 
     /**

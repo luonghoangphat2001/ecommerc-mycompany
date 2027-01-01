@@ -20,7 +20,7 @@ trait UpdatesProductStock
             ->where('id', $productId)
             ->where('version', $product->version)
             ->update([
-                'total_stock' => $product->total_stock + $quantityDelta,
+                'total_stock' => max(0, (int) $product->total_stock + $quantityDelta),
                 'version' => $product->version + 1,
             ]);
 

@@ -77,4 +77,54 @@ class OrderContractTest extends TestCase
         $this->assertNull($order->user_id);
         $this->assertSame('guest-buyer@example.com', $order->shippingAddress?->email);
     }
+
+    public function test_guest_checkout_does_not_underflow_unsigned_total_stock_when_qty_is_positive(): void
+    {
+        Event::fake();
+
+        $product = Product::factory()->create([
+            'type' => 'simple',
+            'price' => 220000,
+            'sale_price' => null,
+            'qty' => 7,
+            'total_stock' => 0,
+            'is_visible' => true,
+            'apply_tax' => false,
+        ]);
+
+        $payload = [
+            'email' => 'guest-buyer@example.com',
+            'phone' => '0901234567',
+            'shipping_address' => [
+                'first_name' => 'Guest',
+                'last_name' => 'Buyer',
+                'email' => 'guest-buyer@example.com',
+                'phone' => '0901234567',
+                'country' => 'vn',
+                'street' => '123 Le Loi',
+                'city' => 'Hồ Chí Minh',
+                'state' => 'Hồ Chí Minh',
+                'region' => '1',
+                'sub_region' => 'Bến Nghé',
+            ],
+            'items' => [
+                [
+                    'product_id' => $product->id,
+                    'qty' => 1,
+                    'price' => 220000,
+                ],
+            ],
+            'shipping_method' => 'flat_rate',
+            'payment_method' => 'cod',
+            'grand_total' => 220000,
+        ];
+
+        $this->postJson('/api/v1/orders', $payload)
+            ->assertCreated()
+            ->assertJsonPath('success', true);
+
+        $product->refresh();
+        $this->assertSame(6, (int) $product->qty);
+        $this->assertSame(0, (int) $product->total_stock);
+    }
 }

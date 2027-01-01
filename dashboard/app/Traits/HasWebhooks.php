@@ -38,14 +38,18 @@ trait HasWebhooks
         $topic = $this->getWebhookTopic();
         $event = "{$topic}.{$action}";
         
-        // We pass the model and changes. 
+        // We pass the model and changes.
         // The job will handle the Resource transformation to ensure background performance.
-        DispatchWebhookJob::dispatch(
-            $event, 
-            get_class($this), 
-            $this->id, 
-            $action === 'updated' ? $this->getChanges() : []
-        );
+        try {
+            DispatchWebhookJob::dispatch(
+                $event,
+                get_class($this),
+                $this->id,
+                $action === 'updated' ? $this->getChanges() : []
+            );
+        } catch (\Throwable $e) {
+            report($e);
+        }
     }
 
     public function getWebhookTopic(): string
