@@ -18,8 +18,10 @@ mkdir -p /var/www/html/storage/framework/cache/data \
          /var/www/html/bootstrap/cache \
          /var/www/html/database
 
-# Set permissions for storage and cache
-chmod -R 777 /var/www/html/storage /var/www/html/bootstrap/cache 2>/dev/null || true
+# Set permissions for storage and cache (keep Passport keys at 600 owned by www-data)
+chown -R www-data:www-data /var/www/html/storage /var/www/html/bootstrap/cache 2>/dev/null || true
+chmod -R ug+rwX /var/www/html/storage /var/www/html/bootstrap/cache 2>/dev/null || true
+chmod 600 /var/www/html/storage/oauth-private.key /var/www/html/storage/oauth-public.key 2>/dev/null || true
 chmod 777 /var/www/html/database 2>/dev/null || true
 
 # Install dependencies if vendor is missing

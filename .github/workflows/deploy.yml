@@ -261,13 +261,15 @@ jobs:
                 i=$((i + 1))
               done
               mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
-              chmod -R ug+rwX storage bootstrap/cache
               if [ "$RUN_COMPOSER_INSTALL" = "true" ]; then
                 composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
               else
                 composer dump-autoload --no-dev --optimize --no-interaction
               fi
               [ -f storage/oauth-private.key ] || php artisan passport:keys --force
+              chown -R www-data:www-data storage bootstrap/cache
+              chmod -R ug+rwX storage bootstrap/cache
+              chmod 600 storage/oauth-private.key storage/oauth-public.key
               php artisan migrate --force
               [ -L public/storage ] || php artisan storage:link --force || true
               php artisan optimize
@@ -278,8 +280,11 @@ jobs:
               echo "$COMPOSER_HASH" > "$BASE_DIR/.composer.sha256"
             fi
 
-            # Verify local health
+            # Verify local health (dashboard login + Passport auth:api guard)
             curl -fsS -o /dev/null -w "Dashboard login HTTP %{http_code}\n" http://127.0.0.1:8009/dashboard/login
+            API_AUTH_CODE=$(curl -sS -H "Accept: application/json" -o /dev/null -w "%{http_code}" http://127.0.0.1:8009/api/v1/orders)
+            echo "API auth:api check HTTP $API_AUTH_CODE"
+            [ "$API_AUTH_CODE" = "401" ]
             echo "Dashboard deployed at $(date)"
 
   deploy-website:
