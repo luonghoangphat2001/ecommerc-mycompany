@@ -32,6 +32,7 @@ services:
     environment:
       DB_HOST: db
       DB_PORT: "3306"
+      QUEUE_CONNECTION: database
     env_file:
       - ./secrets/dashboard.env
     volumes:
@@ -40,6 +41,29 @@ services:
     depends_on:
       db:
         condition: service_healthy
+    networks:
+      - ecm-network
+
+  queue:
+    image: ecm-dashboard:active
+    container_name: ecm-queue
+    restart: unless-stopped
+    mem_limit: 256m
+    command: php artisan queue:work database --queue=emails,webhooks,default --sleep=3 --tries=3 --max-time=3600
+    environment:
+      DB_HOST: db
+      DB_PORT: "3306"
+      QUEUE_CONNECTION: database
+    env_file:
+      - ./secrets/dashboard.env
+    volumes:
+      - ./dashboard:/var/www/html
+      - ./secrets/dashboard.env:/var/www/html/.env
+    depends_on:
+      db:
+        condition: service_healthy
+      dashboard:
+        condition: service_started
     networks:
       - ecm-network
 

@@ -29,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       dashboard: ${{ steps.detect.outputs.dashboard }}
+      dashboard_assets: ${{ steps.detect.outputs.dashboard_assets }}
       website: ${{ steps.detect.outputs.website }}
     steps:
       - name: Checkout
@@ -48,16 +49,19 @@ jobs:
           set -euo pipefail
 
           DASHBOARD=false
+          DASHBOARD_ASSETS=false
           WEBSITE=false
 
           if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             case "$INPUT_TARGET" in
               all)
                 DASHBOARD=true
+                DASHBOARD_ASSETS=true
                 WEBSITE=true
                 ;;
               dashboard)
                 DASHBOARD=true
+                DASHBOARD_ASSETS=true
                 ;;
               website)
                 WEBSITE=true
@@ -66,6 +70,7 @@ jobs:
           else
             if [ -z "$BEFORE_SHA" ] || [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ] || ! git cat-file -e "${BEFORE_SHA}^{commit}" 2>/dev/null; then
               DASHBOARD=true
+              DASHBOARD_ASSETS=true
               WEBSITE=true
             else
               CHANGED_FILES=$(git diff --name-only "$BEFORE_SHA" "$CURRENT_SHA")
@@ -76,6 +81,10 @@ jobs:
                 DASHBOARD=true
               fi
 
+              if echo "$CHANGED_FILES" | grep -qE '^(dashboard/(resources/|app/|package(-lock)?\.json|vite\.config\.|tailwind\.config\.|postcss\.config\.)|\.github/workflows/deploy\.yml$)'; then
+                DASHBOARD_ASSETS=true
+              fi
+
               if echo "$CHANGED_FILES" | grep -qE '^(website/|\.github/workflows/deploy\.yml$)'; then
                 WEBSITE=true
               fi
@@ -83,8 +92,9 @@ jobs:
           fi
 
           echo "dashboard=$DASHBOARD" >> "$GITHUB_OUTPUT"
+          echo "dashboard_assets=$DASHBOARD_ASSETS" >> "$GITHUB_OUTPUT"
           echo "website=$WEBSITE" >> "$GITHUB_OUTPUT"
-          echo "Deploy targets -> dashboard=$DASHBOARD, website=$WEBSITE"
+          echo "Deploy targets -> dashboard=$DASHBOARD (assets=$DASHBOARD_ASSETS), website=$WEBSITE"
 
   deploy-dashboard:
     needs: changes
@@ -101,31 +111,36 @@ jobs:
           extensions: mbstring, pdo_mysql
           coverage: none
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
       - name: Validate Dashboard PHP
         working-directory: dashboard
         run: |
           composer validate --no-check-publish
-          composer install --prefer-dist --no-interaction
           find app config database routes -type f -name '*.php' -print0 \
-            | xargs -0 -n1 php -l
+            | xargs -0 -n1 -P "$(nproc)" php -l
+
+      - name: Set up Node.js
+        if: needs.changes.outputs.dashboard_assets == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: dashboard/package-lock.json
 
       - name: Build Dashboard Assets
+        if: needs.changes.outputs.dashboard_assets == 'true'
         working-directory: dashboard
         run: |
-          npm ci
+          npm ci --prefer-offline --no-audit
           npm run build
 
       - name: Package Dashboard Artifact
+        if: needs.changes.outputs.dashboard_assets == 'true'
         run: |
           mkdir -p .artifacts
           tar -C dashboard/public -czf .artifacts/dashboard-build.tar.gz build
 
       - name: Ensure incoming directory on server
+        if: needs.changes.outputs.dashboard_assets == 'true'
         uses: appleboy/ssh-action@v1.0.3
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -137,6 +152,7 @@ jobs:
             mkdir -p /srv/ecm/incoming
 
       - name: Upload dashboard artifact
+        if: needs.changes.outputs.dashboard_assets == 'true'
         uses: appleboy/scp-action@v0.1.7
         with:
           host: ${{ secrets.SSH_HOST }}
@@ -153,13 +169,14 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_SHA: ${{ github.sha }}
+          HAS_ASSETS: ${{ needs.changes.outputs.dashboard_assets }}
         with:
           host: ${{ secrets.SSH_HOST }}
           port: ${{ secrets.SSH_PORT || 22 }}
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           passphrase: ${{ secrets.SSH_PASSPHRASE }}
-          envs: GITHUB_TOKEN,DEPLOY_SHA
+          envs: GITHUB_TOKEN,DEPLOY_SHA,HAS_ASSETS
           script: |
             set -euo pipefail
 
@@ -177,29 +194,43 @@ jobs:
 
             cd "$SOURCE_DIR"
             git config --local http.https://github.com/.extraheader "AUTHORIZATION: basic $B64_TOKEN"
-            git fetch "$REPO_URL" main
+            git fetch --depth=1 "$REPO_URL" main
             git checkout -B main "$DEPLOY_SHA" 2>/dev/null || git checkout -B main FETCH_HEAD
             git config --local --unset http.https://github.com/.extraheader || true
 
-            # Sync dashboard source without overwriting runtime storage, .env, or root vendor
-            tar -C "$SOURCE_DIR/dashboard" \
-              --exclude='./.env' \
-              --exclude='./vendor' \
-              --exclude='./node_modules' \
-              --exclude='./storage/app/public' \
-              --exclude='./storage/framework' \
-              --exclude='./storage/logs' \
-              --exclude='./public/build' \
-              -cf - . | tar -C "$DASHBOARD_DIR" -xf -
+            # Sync dashboard source incrementally without overwriting runtime storage, .env, vendor, or built assets
+            if command -v rsync >/dev/null 2>&1; then
+              rsync -a --delete \
+                --exclude='/.env' \
+                --exclude='/vendor' \
+                --exclude='/node_modules' \
+                --exclude='/storage/app/public' \
+                --exclude='/storage/framework' \
+                --exclude='/storage/logs' \
+                --exclude='/storage/oauth-*.key' \
+                --exclude='/public/build' \
+                --exclude='/public/storage' \
+                "$SOURCE_DIR/dashboard/" "$DASHBOARD_DIR/"
+            else
+              tar -C "$SOURCE_DIR/dashboard" \
+                --exclude='./.env' \
+                --exclude='./vendor' \
+                --exclude='./node_modules' \
+                --exclude='./storage/app/public' \
+                --exclude='./storage/framework' \
+                --exclude='./storage/logs' \
+                --exclude='./public/build' \
+                -cf - . | tar -C "$DASHBOARD_DIR" -xf -
+            fi
 
-            rm -rf "$DASHBOARD_DIR/public/build"
-            mkdir -p "$DASHBOARD_DIR/public"
-            tar -xzf "$BASE_DIR/incoming/dashboard-build.tar.gz" -C "$DASHBOARD_DIR/public"
+            if [ "$HAS_ASSETS" = "true" ] && [ -f "$BASE_DIR/incoming/dashboard-build.tar.gz" ]; then
+              rm -rf "$DASHBOARD_DIR/public/build"
+              mkdir -p "$DASHBOARD_DIR/public"
+              tar -xzf "$BASE_DIR/incoming/dashboard-build.tar.gz" -C "$DASHBOARD_DIR/public"
+              rm -f "$BASE_DIR/incoming/dashboard-build.tar.gz"
+            fi
 
-            # Clean incoming archive
-            rm -f "$BASE_DIR/incoming/dashboard-build.tar.gz"
-
-            # Update compose file and start/rebuild container if Dockerfile changed
+            # Update compose file and start/rebuild container only if Docker files changed
             cp "$SOURCE_DIR/.deploy/docker-compose.ecm.yml" "$BASE_DIR/compose.yml"
             cd "$BASE_DIR"
 
@@ -214,8 +245,15 @@ jobs:
 
             docker compose -f compose.yml up -d --no-build
 
+            COMPOSER_HASH=$(sha256sum "$DASHBOARD_DIR/composer.json" "$DASHBOARD_DIR/composer.lock" | sha256sum | awk '{print $1}')
+            PREV_COMPOSER_HASH=$(cat "$BASE_DIR/.composer.sha256" 2>/dev/null || true)
+            RUN_COMPOSER_INSTALL=false
+            if [ ! -f "$DASHBOARD_DIR/vendor/autoload.php" ] || [ "$COMPOSER_HASH" != "$PREV_COMPOSER_HASH" ]; then
+              RUN_COMPOSER_INSTALL=true
+            fi
+
             # Wait for dashboard container entrypoint to finish before running Laravel deploy tasks
-            docker exec ecm-dashboard sh -c '
+            docker exec -e RUN_COMPOSER_INSTALL="$RUN_COMPOSER_INSTALL" ecm-dashboard sh -c '
               set -e
               i=0
               while [ "$i" -lt 60 ] && ! pidof apache2 >/dev/null 2>&1; do
@@ -224,15 +262,21 @@ jobs:
               done
               mkdir -p storage/app/public storage/framework/cache/data storage/framework/sessions storage/framework/views storage/logs bootstrap/cache
               chmod -R ug+rwX storage bootstrap/cache
-              composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+              if [ "$RUN_COMPOSER_INSTALL" = "true" ]; then
+                composer install --no-dev --prefer-dist --no-interaction --optimize-autoloader
+              else
+                composer dump-autoload --no-dev --optimize --no-interaction
+              fi
               [ -f storage/oauth-private.key ] || php artisan passport:keys --force
               php artisan migrate --force
-              php artisan storage:link --force || true
-              php artisan config:clear
-              php artisan config:cache
-              php artisan route:cache
-              php artisan view:cache
+              [ -L public/storage ] || php artisan storage:link --force || true
+              php artisan optimize
+              php artisan queue:restart
             '
+
+            if [ "$RUN_COMPOSER_INSTALL" = "true" ]; then
+              echo "$COMPOSER_HASH" > "$BASE_DIR/.composer.sha256"
+            fi
 
             # Verify local health
             curl -fsS -o /dev/null -w "Dashboard login HTTP %{http_code}\n" http://127.0.0.1:8009/dashboard/login
@@ -250,6 +294,8 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '20'
+          cache: 'npm'
+          cache-dependency-path: website/package-lock.json
 
       - name: Build Website SPA
         working-directory: website
@@ -257,7 +303,7 @@ jobs:
           CI: 'false'
           REACT_APP_API_URL: /api/v1
         run: |
-          npm ci --legacy-peer-deps
+          npm ci --legacy-peer-deps --prefer-offline --no-audit
           npm run build
 
       - name: Package Website Artifact
