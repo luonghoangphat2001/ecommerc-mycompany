@@ -12,7 +12,7 @@
             </h4>
             <ul style="margin: 0; padding-left: 18px; font-size: 12.5px;">
                 @foreach($lowStockAlerts as $alert)
-                    <li><strong>{{ $alert->title }}</strong> (<span class="mono">{{ __('workspace.logistics.tables.inventory.sku') }} {{ $alert->sku }}</span>) — {{ __('workspace.logistics.alerts.current') }} <strong class="mono">{{ $alert->stock_quantity }}</strong> ({{ __('workspace.logistics.alerts.threshold') }} {{ $alert->low_stock_threshold }})</li>
+                    <li><strong>{{ $alert->name }}</strong> (<span class="mono">{{ __('workspace.logistics.tables.inventory.sku') }} {{ $alert->sku }}</span>) — {{ __('workspace.logistics.alerts.current') }} <strong class="mono">{{ $alert->stock_quantity }}</strong> ({{ __('workspace.logistics.alerts.threshold') }} {{ $alert->low_stock_threshold }})</li>
                 @endforeach
             </ul>
         </div>
@@ -93,7 +93,7 @@
                                 <td class="mono" style="font-weight: 700;">{{ $po->po_number }}</td>
                                 <td style="font-weight: 600;">{{ $po->supplier_name }}</td>
                                 <td>
-                                    <x-admin.status-badge :status="$poStatusVal" :label="__('workspace.logistics.statuses.' . ($poStatusVal === 'shipping' ? 'shipping' : ($poStatusVal === 'partial' ? 'partial' : ($poStatusVal === 'completed' ? 'completed' : 'defective'))))" />
+                                    <x-admin.status-badge :status="$poStatusVal" :label="__('workspace.logistics.statuses.' . ($poStatusVal === 'draft' ? 'draft' : ($poStatusVal === 'shipping' ? 'shipping' : ($poStatusVal === 'partial' ? 'partial' : ($poStatusVal === 'completed' ? 'completed' : 'defective')))))" />
                                 </td>
                                 <td class="text-right">
                                     <x-admin.row-actions

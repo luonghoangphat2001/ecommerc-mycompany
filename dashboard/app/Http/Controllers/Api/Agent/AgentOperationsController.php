@@ -89,6 +89,32 @@ class AgentOperationsController extends BaseApiController
         ]);
     }
 
+    /**
+     * Stock figures of one product, as needed to decide how much to reorder.
+     */
+    public function inventoryItem(int $product): JsonResponse
+    {
+        $item = Product::query()
+            ->select(['id', 'name', 'sku', 'type', 'security_stock', 'cost'])
+            ->selectRaw(Product::realStockSql() . ' as real_stock')
+            ->find($product);
+
+        if (! $item) {
+            return $this->notFound('Product not found.');
+        }
+
+        return $this->ok([
+            'product_id' => $item->id,
+            'name' => $item->name,
+            'sku' => $item->sku,
+            'type' => $item->type,
+            'qty' => (int) $item->real_stock,
+            'security_stock' => (int) $item->security_stock,
+            // null means that nobody entered a cost; it must not be read as "free".
+            'unit_cost' => $item->cost === null ? null : (float) $item->cost,
+        ]);
+    }
+
     public function orders(Request $request): JsonResponse
     {
         $status = trim((string) $request->query('status', ''));

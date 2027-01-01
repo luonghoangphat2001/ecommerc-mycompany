@@ -12,8 +12,10 @@ const orderService = {
     return apiService.get(url);
   },
 
-  create: (data) => {
-    return apiService.post(API_URL, data);
+  create: (data, idempotencyKey) => {
+    return apiService.post(API_URL, data, {
+      headers: { 'Idempotency-Key': idempotencyKey },
+    });
   },
 
   update: (id, data) => {

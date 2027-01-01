@@ -169,6 +169,19 @@ class Product extends Model implements HasMedia
         return $this->morphMany(Comment::class, 'commentable');
     }
 
+    /**
+     * SQL for the stock a product really has: the sum over its warehouses, or the
+     * product's own figure when it is not kept in any warehouse. Stock records and
+     * orders do not update the "qty" column of products kept in warehouses.
+     */
+    public static function realStockSql(): string
+    {
+        return 'COALESCE('
+            . '(SELECT SUM(stocks.stock_quantity) FROM shop_product_inventory_stocks AS stocks WHERE stocks.shop_product_id = shop_products.id), '
+            . "CASE WHEN shop_products.type <> 'variable' AND shop_products.qty > 0 THEN shop_products.qty ELSE shop_products.total_stock END, "
+            . '0)';
+    }
+
     public function scopeType($query, $type)
     {
         return $query->where('type', $type);

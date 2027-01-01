@@ -16,7 +16,7 @@ class LogisticsRepository implements LogisticsRepositoryInterface
         $totalStock = ShopProductInventoryStock::sum('stock_quantity');
         $lowStock = $this->lowStockProductsQuery()->count();
         $poMetrics = DepartmentPurchaseOrder::query()
-            ->selectRaw('COUNT(*) as total_pos')
+            ->selectRaw("SUM(CASE WHEN status <> 'draft' THEN 1 ELSE 0 END) as total_pos")
             ->selectRaw("SUM(CASE WHEN status IN ('shipping', 'partial') THEN 1 ELSE 0 END) as pending_pos")
             ->first();
         $pendingPOs = (int) ($poMetrics->pending_pos ?? 0);
@@ -35,13 +35,14 @@ class LogisticsRepository implements LogisticsRepositoryInterface
     public function getLowStockAlerts(string $period = 'all')
     {
         return $this->lowStockProductsQuery()
-            ->select(['id', 'name', 'sku', 'qty as stock_quantity', 'security_stock as low_stock_threshold'])
+            ->select(['id', 'name', 'sku', 'security_stock as low_stock_threshold'])
+            ->selectRaw(Product::realStockSql() . ' as stock_quantity')
             ->get();
     }
 
     private function lowStockProductsQuery()
     {
-        return Product::query()->whereColumn('qty', '<=', 'security_stock');
+        return Product::query()->whereRaw(Product::realStockSql() . ' <= shop_products.security_stock');
     }
 
     public function getInventoryStocks(string $period = 'all')

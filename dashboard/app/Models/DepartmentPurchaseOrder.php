@@ -15,6 +15,8 @@ class DepartmentPurchaseOrder extends Model
         'status',
         'total_amount',
         'expected_delivery_date',
+        'idempotency_key',
+        'request_hash',
     ];
 
     protected $casts = [

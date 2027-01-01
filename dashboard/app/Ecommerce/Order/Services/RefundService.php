@@ -39,14 +39,21 @@ class RefundService implements RefundServiceInterface
             throw new Exception('Số tiền hoàn phải lớn hơn 0.');
         }
 
-        $totalRefunded = $this->refundRepository->getTotalRefunded($order);
-        $availableToRefund = $order->total - $totalRefunded;
+        $availableToRefund = $this->getRefundableAmount($order);
 
         if ($amount > $availableToRefund) {
             throw new Exception("Số tiền hoàn ({$amount}) vượt quá số tiền có thể hoàn của đơn hàng ({$availableToRefund}).");
         }
 
         return true;
+    }
+
+    /**
+     * {@inheritDoc}
+     */
+    public function getRefundableAmount(Order $order): int
+    {
+        return $order->total - $this->refundRepository->getTotalRefunded($order);
     }
 
     /**
@@ -60,7 +67,7 @@ class RefundService implements RefundServiceInterface
             $this->validateRefundAvailability($order, $amount);
 
             $payment = $order->payments()->latest()->first();
-            $paymentMethod = $payment?->method ?? 'other';
+            $paymentMethod = $payment?->method->value ?? 'other';
             $transactionId = $payment?->transaction_id ?? 'N/A';
 
             // 1. Try to process refund via PaymentManager if the gateway supports it.
@@ -107,14 +114,17 @@ class RefundService implements RefundServiceInterface
                 ],
             ]);
 
-            // 3. Create a reversal payment record to balance the books
-            $order->payments()->create([
-                'method' => $paymentMethod,
-                'amount' => -$amount,
-                'status' => 'refunded',
-                'currency' => $order->currency ?? 'VND',
-                'reference' => 'Refund for order #' . $order->number . ' - ' . $reason,
-            ]);
+            // 3. Create a reversal payment record to balance the books.
+            // An order without a payment has nothing to reverse.
+            if ($payment) {
+                $order->payments()->create([
+                    'method' => $paymentMethod,
+                    'amount' => -$amount,
+                    'status' => 'refunded',
+                    'currency' => $order->currency ?? 'VND',
+                    'reference' => 'Refund for order #' . $order->number . ' - ' . $reason,
+                ]);
+            }
 
             return $refund;
         });

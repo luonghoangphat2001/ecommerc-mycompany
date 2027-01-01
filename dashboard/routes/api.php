@@ -210,6 +210,8 @@ Route::middleware(['api'])->prefix('v1')->group(function () {
 
             // Executive Department Operations (Inventory, Orders, HRM, Finance, Logistics, Ops/CSKH)
             Route::get('inventory', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'inventory'])->name('inventory');
+            Route::get('inventory/{product}', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'inventoryItem'])->whereNumber('product')->name('inventory.show');
+            Route::post('purchase-orders/drafts', [\App\Http\Controllers\Api\Agent\AgentPurchaseOrderController::class, 'storeDraft'])->name('purchase-orders.drafts.store');
             Route::get('orders', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'orders'])->name('orders');
             Route::get('hrm', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'hrm'])->name('hrm');
             Route::get('finance', [\App\Http\Controllers\Api\Agent\AgentOperationsController::class, 'finance'])->name('finance');

@@ -7,6 +7,8 @@
     $initialItems = $formData['initialItems'] ?? [];
     $currentType = $formData['currentType'] ?? 'IN';
     $currentStatus = $formData['currentStatus'] ?? 'DRAFT';
+    $isDraft = $currentStatus === 'DRAFT';
+    $statusLabel = \App\Enums\InventoryRecordStatus::tryFrom($currentStatus)?->labelVi() ?? $currentStatus;
 @endphp
 
 <div x-data="inventoryRecordManager({
@@ -31,16 +33,18 @@
                     Xem chi tiết
                 </a>
             @endif
-            @if ($record && ($record->status instanceof \BackedEnum ? $record->status->value : $record->status) === 'DRAFT')
+            @if ($record && $isDraft)
                 <button type="submit" form="process-record-form" class="btn btn-secondary" style="color: #15803d; border-color: #bbf7d0; background: #f0fdf4;" onclick="return confirm('Bạn có chắc chắn muốn xử lý phiếu kho này? Tồn kho thực tế sẽ được cập nhật ngay lập tức.');">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="20 6 9 17 4 12"></polyline></svg>
                     Xử lý & Cập nhật kho
                 </button>
             @endif
+            @if ($isDraft)
             <button class="btn btn-primary" type="submit" form="inventory-record-form">
                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
                 {{ __('admin.actions.save') }}
             </button>
+            @endif
         </x-slot:actions>
     </x-admin.page-header>
 
@@ -76,6 +80,7 @@
         {{-- Serialized JSON synced with Alpine --}}
         <input type="hidden" name="items_json" :value="serializeItems()">
 
+        <fieldset @disabled(! $isDraft) style="border: 0; margin: 0; padding: 0; min-width: 0;">
         <div class="edit-layout">
             
             {{-- MAIN COLUMN --}}
@@ -126,9 +131,11 @@
                             </h3>
                         </div>
 
+                        @if ($isDraft)
                         <button type="button" @click="addItem()" class="btn btn-secondary" style="font-size: 12.5px; padding: 4px 12px;">
                             + Thêm sản phẩm
                         </button>
+                        @endif
                     </div>
 
                     <div class="card-body" style="padding: 0;">
@@ -223,19 +230,27 @@
                     </div>
                     <div class="card-body">
                         <div style="margin-bottom: 16px;">
-                            <label for="status" style="margin-bottom: 6px; font-weight: 600; font-size: 12.5px; display: block;">
+                            <div style="margin-bottom: 6px; font-weight: 600; font-size: 12.5px;">
                                 Tình trạng xử lý
-                            </label>
-                            <select id="status" name="status" class="form-control" style="font-size: 13px; font-weight: 500;">
-                                <option value="DRAFT" @selected(old('status', $currentStatus) === 'DRAFT')>Bản nháp (DRAFT)</option>
-                                <option value="COMPLETED" @selected(old('status', $currentStatus) === 'COMPLETED')>Hoàn thành (COMPLETED)</option>
-                            </select>
+                            </div>
+                            <span class="badge {{ $isDraft ? 'badge-warning' : 'badge-completed' }}">{{ $statusLabel }}</span>
+                            <p style="margin: 10px 0 0; font-size: 12px; color: var(--fi-muted, #64748b); line-height: 1.6;">
+                                @if (! $isDraft)
+                                    Phiếu đã xử lý nên không sửa được nữa. Hãy lập phiếu mới nếu cần điều chỉnh tồn kho.
+                                @elseif ($record)
+                                    Bấm “Xử lý & Cập nhật kho” để hoàn tất phiếu.
+                                @else
+                                    Phiếu mới được lưu ở dạng nháp. Mở lại phiếu để xử lý.
+                                @endif
+                            </p>
                         </div>
 
+                        @if ($isDraft)
                         <button class="btn btn-primary" type="submit" form="inventory-record-form" style="width: 100%; height: 38px; display: flex; align-items: center; justify-content: center; gap: 6px; font-size: 13.5px; font-weight: 600;">
                             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"></path><polyline points="17 21 17 13 7 13 7 21"></polyline><polyline points="7 3 7 8 15 8"></polyline></svg>
                             Lưu phiếu kho
                         </button>
+                        @endif
                     </div>
                 </div>
 
@@ -249,7 +264,7 @@
                             <li><strong>Nhập kho (IN):</strong> Cộng tăng số lượng tồn vào kho được chọn.</li>
                             <li><strong>Xuất kho (OUT):</strong> Trừ giảm số lượng tồn kho tương ứng.</li>
                             <li><strong>Điều chuyển (TRANSFER):</strong> Giảm tồn kho nguồn và cộng tồn kho đích.</li>
-                            <li>Số lượng thực tế chỉ thay đổi khi phiếu chuyển sang trạng thái <strong>Hoàn thành (COMPLETED)</strong>.</li>
+                            <li>Số lượng thực tế chỉ thay đổi khi bấm nút <strong>Xử lý & Cập nhật kho</strong>.</li>
                         </ul>
                     </div>
                 </div>
@@ -257,6 +272,7 @@
             </div>
 
         </div>
+        </fieldset>
     </form>
 
     {{-- PROCESS FORM (FOR ONE-CLICK PROCESS) --}}

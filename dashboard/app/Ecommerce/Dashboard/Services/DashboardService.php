@@ -70,7 +70,7 @@ class DashboardService
                 ->take(5)
                 ->get(),
             'pendingPurchaseOrders' => DepartmentPurchaseOrder::with('department')
-                ->whereIn('status', ['pending', 'shipping', 'partial'])
+                ->whereIn('status', ['draft', 'pending', 'shipping', 'partial'])
                 ->latest('id')
                 ->take(5)
                 ->get(),
@@ -112,7 +112,7 @@ class DashboardService
     private function getProductMetrics(): array
     {
         $metrics = Product::query()
-            ->selectRaw('COUNT(*) as total_products, SUM(CASE WHEN qty <= 10 THEN 1 ELSE 0 END) as low_stock_products')
+            ->selectRaw('COUNT(*) as total_products, SUM(CASE WHEN ' . Product::realStockSql() . ' <= 10 THEN 1 ELSE 0 END) as low_stock_products')
             ->first();
 
         return [
