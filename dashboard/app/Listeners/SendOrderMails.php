@@ -9,6 +9,7 @@ use App\Models\Order;
 use App\Services\Logging\ModuleLogger;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\InteractsWithQueue;
+use Illuminate\Queue\Jobs\SyncJob;
 use Illuminate\Support\Facades\Mail;
 
 class SendOrderMails implements ShouldQueue
@@ -58,6 +59,24 @@ class SendOrderMails implements ShouldQueue
 
     private function sendOrderMail(Order $order, string $recipient, string $mailClass): void
     {
-        Mail::to($recipient)->send(new $mailClass($order));
+        try {
+            Mail::to($recipient)->send(new $mailClass($order));
+        } catch (\Throwable $e) {
+            ModuleLogger::order()->error(
+                'order_email_failed',
+                'Failed to send order email.',
+                [
+                    'order_id' => $order->id,
+                    'recipient' => $recipient,
+                    'mail_class' => $mailClass,
+                    'error' => $e->getMessage(),
+                ]
+            );
+            report($e);
+
+            if ($this->job && ! ($this->job instanceof SyncJob)) {
+                throw $e;
+            }
+        }
     }
 }

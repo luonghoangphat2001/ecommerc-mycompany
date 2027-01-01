@@ -38,7 +38,7 @@ class OrderAddressResource extends BaseResource
             'state' => $this->state_id,
             'city' => $this->city_id,
             'ward' => $this->ward_id,
-            'street' => $this->street,
+            'street' => $this->address_detail ?? $this->street,
             'type' => $this->type,
         ];
     }
