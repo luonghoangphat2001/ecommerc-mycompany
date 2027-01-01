@@ -88,7 +88,7 @@ Deployment được quản lý tập trung trong 1 workflow duy nhất tại [`.
 | Thay đổi trên `main` | Job chạy | Thư mục đích trên server |
 |----------------------|----------|--------------------------|
 | `dashboard/**` hoặc `.deploy/**` | `deploy-dashboard` | `/srv/ecm/dashboard` (kèm Docker Compose & Laravel migrate/cache) |
-| `website/**` | `deploy-website` | `/srv/ecm/website` (atomic symlink từ `/srv/ecm/releases/website`, giữ 3 bản gần nhất) |
+| `website/**` | `deploy-website` | `/srv/ecm/website` (atomic symlink từ `/srv/ecm/releases/website`, giữ 5 bản gần nhất) |
 | `.github/workflows/deploy.yml` | Cả 2 job | `/srv/ecm/dashboard` và `/srv/ecm/website` |
 
 Workflow cũng hỗ trợ chạy tay qua `workflow_dispatch` với tùy chọn `target`: `all`, `dashboard`, hoặc `website`.
