@@ -22,7 +22,7 @@ on:
 
 concurrency:
   group: ecm-production
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   changes:
@@ -176,6 +176,7 @@ jobs:
           username: ${{ secrets.SSH_USER }}
           key: ${{ secrets.SSH_PRIVATE_KEY }}
           passphrase: ${{ secrets.SSH_PASSPHRASE }}
+          command_timeout: 20m
           envs: GITHUB_TOKEN,DEPLOY_SHA,HAS_ASSETS
           script: |
             set -euo pipefail
@@ -244,9 +245,9 @@ jobs:
 
             docker compose -f compose.yml up -d --no-build
 
-            # Reclaim disk space on VPS (dangling images, build cache, old git objects)
+            # Reclaim disk space on VPS without wiping recent Docker build cache
             docker image prune -f >/dev/null 2>&1 || true
-            docker builder prune -f >/dev/null 2>&1 || true
+            docker builder prune -f --filter "until=168h" >/dev/null 2>&1 || true
             git -C "$SOURCE_DIR" gc --prune=now --quiet 2>/dev/null || true
 
             COMPOSER_HASH=$(sha256sum "$DASHBOARD_DIR/composer.json" "$DASHBOARD_DIR/composer.lock" | sha256sum | awk '{print $1}')
